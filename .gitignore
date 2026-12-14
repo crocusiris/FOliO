@@ -1,0 +1,30 @@
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.iml
+*.swp
+*.swo
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Build artifacts & dependencies
+server/target/
+client/node_modules/
+client/dist/
+extension/node_modules/
+
+# Local runtime data (Docker Compose bind mounts)
+mysql/data/
+mysql/logs/
+redis/data/
+qdrant/data/
+minio/data/
+
+# Logs & temporary previews
+*.log
+design-previews/

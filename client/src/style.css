@@ -1,0 +1,233 @@
+:root {
+  /* Claude / Anthropic 暖羊皮纸与陶土橙色板 */
+  --bg: #F5F4ED;
+  --rail-bg: #EFECE3;
+  --surface: #FAF9F5;
+  --surface-elevated: #FFFFFF;
+  --sand: #E8E6DC;
+  --sand-hover: #DFDDD2;
+  --line: #EAE7DD;
+  --line-strong: #DCD9CE;
+  --ring-warm: #CFCBC0;
+  --ring-deep: #C2C0B6;
+
+  --ink: #141413;
+  --ink-2: #3D3D3A;
+  --ink-3: #5E5D59;
+  --ink-4: #73726B;
+  --charcoal: #30302E;
+
+  --brand: #C96442;
+  --brand-hover: #B55535;
+  --brand-coral: #D97757;
+  --brand-soft: #F7EAE3;
+  --brand-ink: #9A4225;
+
+  --danger: #B53333;
+  --danger-soft: #FBECEB;
+  --warn: #A05E14;
+  --warn-soft: #F9F0E1;
+  --info: #386890;
+  --info-soft: #EAF1F6;
+  --ok: #3F6E52;
+  --ok-soft: #E9F2EC;
+
+  --radius-xs: 6px;
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 16px;
+  --radius-xl: 20px;
+
+  --ring: 0 0 0 1px var(--line);
+  --ring-strong: 0 0 0 1px var(--line-strong);
+  --shadow-whisper: 0 0 0 1px #E2DFD5, 0 4px 24px rgb(20 20 19 / 5%);
+  --shadow-composer: 0 0 0 1px #DDD9CE, 0 2px 10px rgb(20 20 19 / 4%), 0 10px 28px rgb(20 20 19 / 5%);
+  --shadow-pop: 0 0 0 1px rgb(20 20 19 / 8%), 0 4px 12px rgb(20 20 19 / 7%), 0 18px 44px rgb(20 20 19 / 14%);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --font-serif: 'Newsreader', "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
+  --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 14.5px/1.65 var(--font-sans);
+  font-style: normal;
+}
+
+/* 极克制的暖纸微纹理氛围层（透明度约 2.2%，保留书房纸感而不干扰正文阅读） */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.022;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+h1, h2, h3, h4, p {
+  margin: 0;
+  font-style: normal;
+}
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation;
+}
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+/* 定制选中态与品牌焦点环 */
+::selection {
+  background: #F2D2C0;
+  color: var(--ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+/* 细窄暖灰滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ring-warm) transparent;
+}
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb {
+  background: var(--ring-warm);
+  border: 2.5px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-4);
+  border: 2.5px solid transparent;
+  background-clip: padding-box;
+}
+
+/* 统一按钮体系（Claude 暖环与陶土橙 CTA） */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), color 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn:disabled { opacity: 0.42; }
+
+.btn-primary {
+  background: var(--brand);
+  color: var(--surface);
+  box-shadow: 0 0 0 1px rgb(154 66 37 / 18%);
+}
+.btn-dark {
+  background: var(--charcoal);
+  color: var(--surface);
+}
+.btn-ghost {
+  background: var(--surface);
+  color: var(--ink-2);
+  box-shadow: var(--ring-strong);
+}
+.btn-sand {
+  background: var(--sand);
+  color: var(--ink-2);
+  box-shadow: 0 0 0 1px var(--ring-warm);
+}
+.btn-quiet {
+  background: transparent;
+  color: var(--ink-3);
+}
+.btn-danger {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) { background: var(--brand-hover); }
+  .btn-dark:hover:not(:disabled) { background: var(--ink); }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--surface-elevated);
+    box-shadow: 0 0 0 1px var(--ring-warm);
+    color: var(--ink);
+  }
+  .btn-sand:hover:not(:disabled) {
+    background: var(--sand-hover);
+    box-shadow: 0 0 0 1px var(--ring-deep);
+    color: var(--ink);
+  }
+  .btn-quiet:hover:not(:disabled) {
+    background: rgb(20 20 19 / 5%);
+    color: var(--ink);
+  }
+}
+
+.field {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--surface-elevated);
+  box-shadow: var(--ring-strong);
+  padding: 9px 13px;
+  color: var(--ink);
+  outline: none;
+  transition: box-shadow 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+.field::placeholder { color: var(--ink-4); }
+.field:focus {
+  box-shadow: 0 0 0 1px var(--brand), 0 0 0 4px rgb(201 100 66 / 13%);
+}
+
+.num { font-variant-numeric: tabular-nums; }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

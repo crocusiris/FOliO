@@ -1,0 +1,46 @@
+name: Bug 反馈
+description: 报告程序异常、界面缺陷或运行失败问题
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰简洁地说明遇到了什么问题，以及预期行为是什么。
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动方式（本地开发 / Docker Compose）
+        2. 执行的操作
+        3. 观察到的错误提示或异常现象
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及模块
+      options:
+        - 后端服务（server）
+        - Web 前端（client）
+        - Chrome 扩展（extension）
+        - Docker / 部署脚本
+        - MCP Server
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      placeholder: |
+        - OS: (例如 Ubuntu 24.04 / Windows WSL2 / macOS 15)
+        - JDK / Node 版本:
+        - Docker 版本:
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请粘贴相关报错日志（注意脱敏 API Key 与密码）。

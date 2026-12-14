@@ -1,0 +1,19 @@
+* text=auto
+
+# Keep Unix scripts LF so Linux/macOS/Docker execution never breaks from Windows checkouts
+*.sh text eol=lf
+server/mvnw text eol=lf
+
+# Windows batch / cmd scripts
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
