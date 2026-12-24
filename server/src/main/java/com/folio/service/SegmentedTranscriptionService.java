@@ -3,8 +3,10 @@ package com.folio.service;
 import com.folio.dto.TranscriptSegment;
 import com.folio.utils.AliyunAsrUtils;
 import com.folio.utils.AliyunAsrUtils.TimedText;
+import com.folio.utils.FfmpegUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.file.Files;
@@ -13,26 +15,35 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 @Service
 public class SegmentedTranscriptionService {
 
     private static final Logger log = LoggerFactory.getLogger(SegmentedTranscriptionService.class);
-    private static final long SEGMENT_MS = 60_000L;
+    private static final int SEGMENT_SECONDS = 60;
+    private static final long SEGMENT_MS = SEGMENT_SECONDS * 1_000L;
 
     private final AliyunAsrUtils aliyunAsrUtils;
+    private final FfmpegUtils ffmpegUtils;
     private final AgentTelemetry telemetry;
 
-    public SegmentedTranscriptionService(AliyunAsrUtils aliyunAsrUtils, AgentTelemetry telemetry) {
+    @Autowired
+    public SegmentedTranscriptionService(AliyunAsrUtils aliyunAsrUtils,
+                                         FfmpegUtils ffmpegUtils,
+                                         AgentTelemetry telemetry) {
         this.aliyunAsrUtils = aliyunAsrUtils;
+        this.ffmpegUtils = ffmpegUtils;
         this.telemetry = telemetry;
+    }
+
+    public SegmentedTranscriptionService(AliyunAsrUtils aliyunAsrUtils, AgentTelemetry telemetry) {
+        this(aliyunAsrUtils, new FfmpegUtils(""), telemetry);
     }
 
     public List<TranscriptSegment> transcribe(String videoPath, Path audioDir, String traceId) throws Exception {
         Files.createDirectories(audioDir);
-        Path outputPattern = audioDir.resolve("audio_%03d.mp3");
-        runFfmpeg(videoPath, outputPattern);
+        Path outputPattern = audioDir.resolve("audio_%03d.wav");
+        ffmpegUtils.segmentAudioToWav(videoPath, outputPattern, SEGMENT_SECONDS);
 
         List<Path> audioFiles;
         try (var paths = Files.list(audioDir)) {
@@ -43,12 +54,18 @@ public class SegmentedTranscriptionService {
         int failedSegments = 0;
         RuntimeException lastSegmentError = null;
         for (int i = 0; i < audioFiles.size(); i++) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("ASR 分片转写已取消");
+            }
             Path audioFile = audioFiles.get(i);
             try {
                 telemetry.increment(traceId, "asrCalls", 1);
                 result.addAll(placeOnTimeline(
                         i * SEGMENT_MS, SEGMENT_MS, aliyunAsrUtils.transcribeWithRetry(audioFile.toString())));
             } catch (RuntimeException e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedException("ASR 分片转写已取消");
+                }
                 failedSegments++;
                 lastSegmentError = e;
                 telemetry.increment(traceId, "asrSegmentFailures", 1);
@@ -89,32 +106,10 @@ public class SegmentedTranscriptionService {
                     .filter(text -> !text.isBlank())
                     .collect(java.util.stream.Collectors.joining("\n"));
         } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IllegalStateException("视频转写失败", e);
         } finally {
             deleteDirectory(workDir);
-        }
-    }
-
-    private void runFfmpeg(String videoPath, Path outputPattern) throws Exception {
-        Process process = new ProcessBuilder(
-                "ffmpeg", "-y", "-i", videoPath,
-                "-vn", "-acodec", "libmp3lame",
-                "-f", "segment", "-segment_time", "60", "-reset_timestamps", "1",
-                outputPattern.toString())
-                .redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .start();
-        try {
-            if (!process.waitFor(15, TimeUnit.MINUTES)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("FFmpeg 执行超时");
-            }
-            if (process.exitValue() != 0) throw new IllegalStateException("FFmpeg 执行失败");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw e;
-        } finally {
-            if (process.isAlive()) process.destroyForcibly();
         }
     }
 

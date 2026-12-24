@@ -19,6 +19,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.UUID;
 
 @Component
@@ -120,6 +121,51 @@ public class MinioUtils {
             inputStream.transferTo(outputStream);
         } catch (Exception e) {
             throw new IllegalStateException("MinIO 文件读取失败", e);
+        }
+    }
+
+    /**
+     * 将本桶管理的 MinIO 对象单次流式下载到指定工作目录，供音频切分与抽帧复用，避免多次 HTTP 读取。
+     */
+    public Path downloadManagedFile(String fileUrl, Path targetDirectory) {
+        if (!isManagedFile(fileUrl)) {
+            throw new IllegalArgumentException("file is not managed by MinIO");
+        }
+        String objectName = objectName(fileUrl);
+        String suffix = fileSuffix(objectName);
+        Path targetFile = targetDirectory.resolve("source" + (suffix.isEmpty() ? ".bin" : suffix));
+        try {
+            Files.createDirectories(targetDirectory);
+            try (GetObjectResponse inputStream = minioClient.getObject(GetObjectArgs.builder()
+                    .bucket(bucketName)
+                    .object(objectName)
+                    .build());
+                 OutputStream outputStream = Files.newOutputStream(targetFile)) {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = inputStream.read(buffer)) != -1) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedException("MinIO 文件下载被中断");
+                    }
+                    outputStream.write(buffer, 0, read);
+                }
+            }
+            return targetFile;
+        } catch (InterruptedException e) {
+            cleanupQuietly(targetFile, e);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("MinIO 文件下载被中断", e);
+        } catch (Exception e) {
+            cleanupQuietly(targetFile, e);
+            throw new IllegalStateException("MinIO 文件下载失败", e);
+        }
+    }
+
+    private void cleanupQuietly(Path targetFile, Exception original) {
+        try {
+            Files.deleteIfExists(targetFile);
+        } catch (Exception cleanupError) {
+            original.addSuppressed(cleanupError);
         }
     }
 

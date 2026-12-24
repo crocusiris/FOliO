@@ -37,7 +37,7 @@ def load_recognizer():
         recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(BASE_DIR / "sensevoice/model.int8.onnx"),
             tokens=str(BASE_DIR / "sensevoice/tokens.txt"),
-            num_threads=3,
+            num_threads=4,
             use_itn=True,
             language="zh",
         )

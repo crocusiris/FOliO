@@ -1,5 +1,6 @@
 package com.folio.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
@@ -25,6 +26,15 @@ public class ThreadPoolConfig {
     public ThreadPoolTaskExecutor ocrExecutor() {
         int cores = Math.min(8, Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
         return executor("OCR-Thread-", cores, cores, 20);
+    }
+
+    // 独立于 ocrExecutor 的有界子任务池，专门承接去重帧的并发 OCR 与上传，
+    // 防止父分支占满 ocrExecutor 时子任务回投同池导致死锁，同时在 4GB 内存下限制全局并发峰值。
+    @Bean("ocrFrameExecutor")
+    public ThreadPoolTaskExecutor ocrFrameExecutor(
+            @Value("${tool.ocr.concurrency:3}") int concurrency) {
+        int bounded = Math.max(1, Math.min(3, concurrency));
+        return executor("OCR-Frame-", bounded, bounded, 256);
     }
 
     @Bean("modelCallExecutor")
