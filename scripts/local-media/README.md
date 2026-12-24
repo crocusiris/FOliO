@@ -21,3 +21,5 @@
 ## B 站公开链接下载
 
 如果系统代理使下载超时，可将本机 `.env` 的 `YTDLP_PATH` 设为本目录 `yt-dlp-direct.sh` 的绝对路径。脚本调用 PATH 中的 yt-dlp，禁用下载代理，按 4 MiB 请求分块。默认配置仍可使用系统代理。部署在容器内的后端需要单独设置能从容器访问的 ASR 和向量服务地址。
+
+安装可选依赖 aria2（Ubuntu 可用 `sudo apt install aria2`）后，脚本会让 yt-dlp 通过 aria2c 对支持 Range 的直链最多开启 4 路分段下载，最小分段 4 MiB。也支持在 `~/.local/share/folio/aria2` 下安装用户级二进制和动态库。找不到可用的 aria2c 时，沿用 yt-dlp 的原生下载方式。封装格式与音视频合并仍由 yt-dlp 和 FFmpeg 处理。
