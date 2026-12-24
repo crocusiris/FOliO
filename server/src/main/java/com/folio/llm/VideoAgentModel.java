@@ -263,15 +263,15 @@ public class VideoAgentModel {
         LearningExcerpts excerpts = new LearningExcerpts(evidenceBinder);
         String prompt = """
                 你是学习笔记编辑。按用户目标从 Sentences 挑选 4 至 6 句能独立讲清核心知识的原句。
-                每个知识点只能选择一个 sentenceId。系统会把该原句逐字作为知识点结论和自测题答案，
-                并自动补齐四个栏目的时间戳和证据。你的任务是选择好句并围绕它提问。
-                只选主语明确、意思完整、读起来通顺的陈述。排除断句、识别错误、乱码、依赖上文的代词、提问和过渡语。
+                每个知识点只能选择一个 sentenceId。answer 是原句的简洁释义，也是自测答案。服务端用编号取回原始证据，
+                并自动补齐四个栏目的时间戳和证据。每条 answer 只写一句话，控制在 35 字以内。补全主语，去除口语杂音，保持原句中的条件和范围。
+                优先选择主语明确、意思完整的 ASR 陈述。排除断句、识别错误、乱码、依赖上文的代词、提问和过渡语。术语或主语不明时换句。严禁在答案或易错点中添加另一原句的内容。
                 兼顾讲座不同阶段的重要原理，按知识关系组织。用户明确要求的主题必须覆盖。
                 topic 是精确简短的主题。question 必须能单靠原句完整回答，不能问原文没解释的原因。
                 pitfall 只写与该句直接相反的常见误解并纠正，不能加入其他事实、数字、机理或例子。
-                如果有反馈，在本次目录中重新选句并纠正遗漏。禁止自己填写时间戳、答案、引文或其他字段。
+                如果有反馈，在本次目录中重新选句并纠正遗漏。禁止自己填写时间戳、原始引文或其他字段。
                 只返回 JSON，格式如下：
-                {"title":"本讲主题","concepts":[{"sentenceId":1,"topic":"主题","question":"问题？","pitfall":"易错点与更正"}],
+                {"title":"本讲主题","concepts":[{"sentenceId":1,"topic":"主题","question":"问题？","answer":"只概括该句中的一个事实","pitfall":"易错点与更正"}],
                  "suggestions":["围绕已选内容的复习建议"]}
 
                 UserGoal:
@@ -294,6 +294,9 @@ public class VideoAgentModel {
                                             AnalysisResult result,
                                             String modeInstruction) {
         try {
+            if (result.sections().stream().anyMatch(section -> "quiz".equals(section.key()))) {
+                return critiqueStudyNotes(context, plan, result, modeInstruction);
+            }
             String prompt = """
                     你是 Video Agent 的 Critic，只负责检查，不负责改写产物。
                     逐项检查并验收：
@@ -337,6 +340,43 @@ public class VideoAgentModel {
         } catch (Exception e) {
             throw new IllegalStateException("Critic 校验失败", e);
         }
+    }
+
+    private AgentState.CriticResult critiqueStudyNotes(VideoContext context, AgentState.AgentPlan plan,
+                                                        AnalysisResult result, String modeInstruction) throws Exception {
+        // Resolve citations against the input independently of the model-produced draft.
+        // Evidence verification in AgentLoopService still runs for every returned verdict.
+        var catalog = EvidenceBinder.from(context);
+        var originals = catalog.entries().stream()
+                .filter(entry -> result.evidence().stream().anyMatch(e -> e.timestampMs() == entry.startMs()
+                        && e.source().equals(entry.source()) && e.content().equals(entry.content())))
+                .toList();
+        for (var e : result.evidence()) {
+            if (originals.stream().noneMatch(entry -> e.timestampMs() == entry.startMs()
+                    && e.source().equals(entry.source()) && e.content().equals(entry.content()))) {
+                return new AgentState.CriticResult(false, List.of("引用与原始证据不一致"), List.of(),
+                        List.of(e.claim()), List.of(e.timestampMs()));
+            }
+        }
+        String prompt = """
+                你是独立复核学习笔记的 Critic。核对用户全部要求、Plan、笔记的标题、建议和全部栏目。
+                按编号逐条审查结论、大纲、重点、自测问答和易错点。EvidenceCatalog 是从原始时间轴独立查得的被引片段。
+                逐项检查 timestampMs 是否等于目录项 startMs、source 和 content 是否完全一致，
+                以及证据原文的语义是否真正支持 claim 中的每个事实。每个知识点必须以自身绑定的原文为依据，
+                不可借用其他条目，不允许添加新事实、遗漏必要条件或扩大适用范围。
+                检查每道题能否由答案直接回答，易错点是否正确区分了误解与原文支持的观点。
+                [mm:ss] 标记的是原始识别窗口起点。检查引用时间、原文及答案三者的一致性。
+                不得新增未约定的行业、例题、题型、数量或格式要求。所有要求均满足才可通过。
+                返回 JSON，字段为 passed (boolean), feedback (string[]), missingRequirements (string[]),
+                unsupportedClaims (string[]), requiredTimestamps (long[], 毫秒)。
+                通过时四个数组均为空。不通过时逐条写出实际错误及修正要求，缺少证据时给出所需时间点。
+                不写客套话、确认无误的条目或不影响正确性的润色建议。
+                """ + modeSuffix("模式要求", modeInstruction)
+                + "\nUserGoal:\n" + context.userGoal()
+                + "\nPlan:\n" + objectMapper.writeValueAsString(plan)
+                + "\nDraft:\n" + objectMapper.writeValueAsString(result)
+                + "\nEvidenceCatalog:\n" + objectMapper.writeValueAsString(originals);
+        return structuredChat("CRITIC", prompt, AgentState.CriticResult.class);
     }
 
     /** 通用模式指令后缀：指令为空时不追加模式要求。 */

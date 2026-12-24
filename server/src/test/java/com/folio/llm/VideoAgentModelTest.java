@@ -183,7 +183,7 @@ class VideoAgentModelTest {
     void learningUsesOneOriginalSentenceAndRetriesUnknownIds() {
         String draft = """
                 {"title":"梯度下降","concepts":[{"sentenceId":1,"topic":"梯度下降优化",
-                 "question":"梯度下降如何最小化损失函数？","pitfall":"不能忽略迭代过程。"}],
+                 "question":"梯度下降如何最小化损失函数？","answer":"梯度下降通过迭代更新参数来最小化损失函数。","pitfall":"不能忽略迭代过程。"}],
                  "suggestions":["重看迭代过程"]}
                 """;
         when(gateway.chat(eq("EXECUTOR"), anyString()))
@@ -204,13 +204,24 @@ class VideoAgentModelTest {
                 new VideoContext.VideoSegment(0, 15000, "过渡。", List.of("Slide"), List.of()),
                 new VideoContext.VideoSegment(15000, 30000, "第一句。学习率控制步长。", List.of(), List.of()));
         var excerpts = new LearningExcerpts(EvidenceBinder.fromSegments(segments));
-        var choice = new LearningExcerpts.Choice(4, "学习率", "什么控制步长？", "注意学习率的作用。");
+        var choice = new LearningExcerpts.Choice(4, "学习率", "什么控制步长？", "学习率控制步长。", "注意学习率的作用。");
         var result = excerpts.restore(new LearningExcerpts.Selection("课", List.of(choice), List.of("复习")));
         assertEquals(List.of("学习率控制步长。"), result.conclusions());
         assertEvidence(result.evidence().getFirst(), 15000, "ASR", "第一句。学习率控制步长。");
         assertTrue(result.sections().stream().allMatch(section -> section.items().getFirst().endsWith("[00:15]")));
         assertThrows(IllegalArgumentException.class, () -> excerpts.restore(
                 new LearningExcerpts.Selection("课", List.of(choice, choice), List.of("复习"))));
+    }
+
+    @Test
+    void mismatchedVerbatimStudySourceFailsEvenBeforeModelReview() {
+        var forged = new AnalysisResult("标题", List.of("学习率"), List.of(
+                new AnalysisResult.Evidence(120000, "ASR", "并不存在的引文", "学习率")),
+                List.of(), List.of(new AnalysisResult.Section("quiz", "题", List.of("问答"))));
+        var verdict = model.critique(context(), PLAN, forged, "检查题目与答案");
+        assertFalse(verdict.passed());
+        assertEquals(List.of(120000L), verdict.requiredTimestamps());
+        org.mockito.Mockito.verifyNoInteractions(gateway);
     }
 
     private static VideoContext context() {
