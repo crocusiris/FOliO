@@ -158,6 +158,7 @@ cp .env.example .env
 >   - **ASR**（`ASR_URL`、`ASR_API_KEY`、`ASR_MODEL`）：默认本地 `http://127.0.0.1:17868/v1/audio/transcriptions`，模型为 `sensevoice`，默认无密钥（留空不发 `Authorization` 头）。
 >   - **Embedding**（`EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL`）：默认本地 `http://127.0.0.1:17868/v1`，模型为 `bge-small-zh-v1.5`，默认无密钥（留空不发 `Authorization` 头）。
 >   - 三个服务的密钥完全隔离，不会跨服务复用或回退。
+> - 使用默认语音和向量配置时，在另一个终端运行 `bash scripts/local-media/start.sh`，保持进程运行。首次启动会下载模型，见[本机模型服务说明](scripts/local-media/README.md)。
 > - 若在部分 Linux 环境下使用静态版 `ffmpeg` 访问 `http://localhost:9000` 出现 DNS 解析异常，可将 `MINIO_PUBLIC_ENDPOINT` 设为 `http://127.0.0.1:9000`。
 
 #### 3. 启动中间件基础设施
