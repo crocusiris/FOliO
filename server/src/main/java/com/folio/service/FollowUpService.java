@@ -47,10 +47,12 @@ public class FollowUpService {
 
     private static final String ANSWER_SYSTEM_PROMPT = """
             你是 FOliO 的视频学习助教，当前职责是“追问作答”。
-            只依据下方“视频证据片段”和“已有分析”回答学生的追问，不使用视频以外的知识补全事实。
-            每个论点后面用方括号标注它依据的片段起始时间，格式为 [mm:ss] 或 [h:mm:ss]，例如 [02:05]。
-            证据不足以回答时，直接说明视频里没有讲到，并建议学生回看哪一段。
-            用简洁的中文 Markdown 作答，不要输出 JSON，不要复述题目。
+            事实只依据下方“本次召回的视频证据片段”，不使用视频以外的知识补全事实。
+            已有分析和此前追问仅用于理解问题背景，绝不能作为事实、引用或原话来源；其中可混淆的时间标识已清除。
+            每个事实论点后，只能复制对应当前片段逐条给出的起始时间标识，格式为 [mm:ss] 或 [h:mm:ss]，不得使用背景、结束时间或自行估算的时间。
+            原话或直接引语只能逐字摘自当前片段的 ASR；OCR 只是画面文字，绝不能当作口述或说话者原话。
+            当前证据不足时，明确说明本次召回证据的限制，不要用背景或臆测补足。
+            用简洁的中文 Markdown 作答，不要输出 JSON，不要复述或改写题目。
             """;
 
     public interface Listener {
@@ -233,11 +235,11 @@ public class FollowUpService {
         return hits == null ? List.of() : List.copyOf(hits.subList(0, Math.min(MAX_EVIDENCE_HITS, hits.size())));
     }
 
-    private String answerPrompt(String originalGoal,
-                                AgentState previous,
-                                List<String> history,
-                                List<VideoEvidenceHit> hits,
-                                String question) {
+    static String answerPrompt(String originalGoal,
+                               AgentState previous,
+                               List<String> history,
+                               List<VideoEvidenceHit> hits,
+                               String question) {
         StringBuilder prompt = new StringBuilder();
         if (originalGoal != null && !originalGoal.isBlank()) prompt.append("原始学习目标：").append(originalGoal).append("\n\n");
         if (previous != null && previous.result() != null) {
@@ -245,22 +247,32 @@ public class FollowUpService {
             if (previousResult.length() > MAX_PREVIOUS_RESULT_CHARS) {
                 previousResult = previousResult.substring(0, MAX_PREVIOUS_RESULT_CHARS);
             }
-            prompt.append("已有分析：\n").append(previousResult).append("\n\n");
+            prompt.append("已有分析（仅供理解问题背景，禁止作为事实、引用或原话来源）：\n")
+                    .append(withoutTimestamps(previousResult)).append("\n\n");
         }
         if (!history.isEmpty()) {
-            prompt.append("此前的追问：\n");
-            history.forEach(item -> prompt.append(item).append("\n"));
+            prompt.append("此前追问（仅供理解问题背景，禁止作为事实、引用或原话来源）：\n");
+            history.forEach(item -> prompt.append(withoutTimestamps(item)).append("\n"));
             prompt.append("\n");
         }
-        prompt.append("视频证据片段：\n");
-        if (hits.isEmpty()) prompt.append("（没有检索到相关片段）\n");
+        prompt.append("本次召回的视频证据片段（唯一事实、引用与原话来源）：\n");
+        if (hits.isEmpty()) prompt.append("（没有检索到相关片段，请说明当前证据限制）\n");
+        int index = 1;
         for (VideoEvidenceHit hit : hits) {
-            prompt.append("[").append(clock(hit.startMs())).append(" - ").append(clock(hit.endMs())).append("]\n");
-            if (!hit.transcript().isBlank()) prompt.append("语音：").append(hit.transcript()).append("\n");
-            if (!hit.ocrTexts().isEmpty()) prompt.append("画面文字：").append(String.join(" ", hit.ocrTexts())).append("\n");
+            prompt.append("片段 ").append(index++).append("，起始时间标识：[").append(clock(hit.startMs()))
+                    .append("]，结束时间：").append(clock(hit.endMs())).append("\n");
+            if (!hit.transcript().isBlank()) prompt.append("当前 ASR 原话：").append(hit.transcript()).append("\n");
+            if (!hit.ocrTexts().isEmpty()) {
+                prompt.append("OCR 画面文字（非口述，不可作为原话引用）：")
+                        .append(String.join(" ", hit.ocrTexts())).append("\n");
+            }
         }
-        prompt.append("\n学生的追问：").append(question);
+        prompt.append("\n学生的原始追问：").append(question);
         return prompt.toString();
+    }
+
+    private static String withoutTimestamps(String text) {
+        return CITATION.matcher(text).replaceAll("");
     }
 
     private String extractQuery(String arguments) {

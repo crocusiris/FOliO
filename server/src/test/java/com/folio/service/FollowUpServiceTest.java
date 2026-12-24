@@ -1,6 +1,7 @@
 package com.folio.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.folio.dto.AgentState;
 import com.folio.dto.AnalysisMode;
 import com.folio.dto.VideoContext;
 import com.folio.dto.VideoEvidenceHit;
@@ -51,6 +52,30 @@ class FollowUpServiceTest {
                     assertThat(citation.timestampMs()).isEqualTo(3_750_000);
                     assertThat(citation.supported()).isTrue();
                 });
+    }
+
+    @Test
+    void answerPromptUsesBackgroundOnlyForContextAndCurrentEvidenceForCitations() {
+        AgentState previous = mock(AgentState.class, RETURNS_DEEP_STUBS);
+        when(previous.result().toMarkdown()).thenReturn("旧笔记结论 [00:15]，旧原话不应引用。");
+        VideoEvidenceHit ocrHit = new VideoEvidenceHit(
+                600_000, 660_000, "OCR", "画面标题", "", List.of("根节点、左子树、右子树"));
+
+        String prompt = FollowUpService.answerPrompt(
+                "学习树遍历", previous,
+                List.of("问：以前怎么答？\n答：旧回答 [1:02:03]"),
+                List.of(stackHit, ocrHit), "迭代版怎么写？");
+
+        assertThat(prompt)
+                .contains("已有分析（仅供理解问题背景，禁止作为事实、引用或原话来源）")
+                .contains("此前追问（仅供理解问题背景，禁止作为事实、引用或原话来源）")
+                .contains("本次召回的视频证据片段（唯一事实、引用与原话来源）")
+                .contains("片段 1，起始时间标识：[08:42]，结束时间：09:42")
+                .contains("片段 2，起始时间标识：[10:00]，结束时间：11:00")
+                .contains("当前 ASR 原话：迭代版本用一个栈把右子树先存起来")
+                .contains("OCR 画面文字（非口述，不可作为原话引用）：根节点、左子树、右子树")
+                .contains("学生的原始追问：迭代版怎么写？")
+                .doesNotContain("[00:15]", "[1:02:03]", "旧回答 [", "旧笔记结论 [");
     }
 
     @Test
