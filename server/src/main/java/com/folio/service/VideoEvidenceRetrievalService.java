@@ -10,8 +10,10 @@ import org.springframework.stereotype.Service;
 
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** 查询感知的视频证据检索：语义召回负责“说了什么”，OCR 通道负责“画面写了什么”。 */
 @Service
@@ -71,9 +73,10 @@ public class VideoEvidenceRetrievalService {
                     rankedChunks.get(0).score());
             telemetry.incrementCurrent("retrievalChunks", rankedChunks.size());
         }
+        Map<String, Double> queryBigramWeights = queryBigramWeights(goal, rankedChunks);
         return rankedChunks.stream()
                 .flatMap(chunk -> chunk.chunk().rawSegments().stream()
-                        .map(segment -> scoreSegment(intent, chunk.score(), segment)))
+                        .map(segment -> scoreSegment(intent, chunk.score(), segment, queryBigramWeights)))
                 .sorted(Comparator.comparingDouble(ScoredSegment::score).reversed()
                         .thenComparingLong(result -> result.segment().startMs()))
                 .toList();
@@ -116,10 +119,13 @@ public class VideoEvidenceRetrievalService {
 
     private ScoredSegment scoreSegment(VideoRetrievalIntent intent,
                                        double chunkScore,
-                                       VideoContext.VideoSegment segment) {
-        double transcriptScore = termScore(intent.keywords(), segment.transcript());
-        double visualScore = termScore(
-                intent.visualKeywords(), String.join(" ", normalizedOcrTexts(segment)));
+                                       VideoContext.VideoSegment segment,
+                                       Map<String, Double> queryBigramWeights) {
+        String ocrText = String.join(" ", normalizedOcrTexts(segment));
+        double transcriptScore = termScore(intent.keywords(), segment.transcript())
+                + chineseBigramScore(queryBigramWeights, segment.transcript()) * 0.5;
+        double visualScore = termScore(intent.visualKeywords(), ocrText)
+                + chineseBigramScore(queryBigramWeights, ocrText) * 0.5;
         return new ScoredSegment(
                 segment,
                 chunkScore * 0.55 + transcriptScore * 0.25 + visualScore * 0.20,
@@ -181,6 +187,65 @@ public class VideoEvidenceRetrievalService {
                 .toList();
         long matched = normalizedTerms.stream().filter(normalizedContent::contains).count();
         return normalizedTerms.isEmpty() ? 0 : (double) matched / normalizedTerms.size();
+    }
+
+    private Map<String, Double> queryBigramWeights(String query, List<ScoredChunk> rankedChunks) {
+        Set<String> queryBigrams = chineseBigrams(query);
+        if (queryBigrams.isEmpty()) return Map.of();
+        List<VideoContext.VideoSegment> segments = rankedChunks.stream()
+                .flatMap(chunk -> chunk.chunk().rawSegments().stream())
+                .toList();
+        if (segments.isEmpty()) return Map.of();
+
+        Map<String, Integer> docFreq = new LinkedHashMap<>();
+        for (VideoContext.VideoSegment segment : segments) {
+            Set<String> segmentBigrams = new LinkedHashSet<>(chineseBigrams(segment.transcript()));
+            segmentBigrams.addAll(chineseBigrams(String.join(" ", normalizedOcrTexts(segment))));
+            for (String bigram : queryBigrams) {
+                if (segmentBigrams.contains(bigram)) {
+                    docFreq.merge(bigram, 1, Integer::sum);
+                }
+            }
+        }
+        int totalSegments = segments.size();
+        Map<String, Double> weights = new LinkedHashMap<>();
+        for (String bigram : queryBigrams) {
+            int df = docFreq.getOrDefault(bigram, 0);
+            weights.put(bigram, Math.log((totalSegments + 1.0) / Math.max(1, df)));
+        }
+        return weights;
+    }
+
+    private double chineseBigramScore(Map<String, Double> bigramWeights, String content) {
+        if (bigramWeights.isEmpty()) return 0;
+        Set<String> contentBigrams = chineseBigrams(content);
+        if (contentBigrams.isEmpty()) return 0;
+        double matchedWeight = 0;
+        double totalWeight = 0;
+        for (Map.Entry<String, Double> entry : bigramWeights.entrySet()) {
+            double weight = entry.getValue();
+            totalWeight += weight;
+            if (contentBigrams.contains(entry.getKey())) {
+                matchedWeight += weight;
+            }
+        }
+        return totalWeight == 0 ? 0 : matchedWeight / totalWeight;
+    }
+
+    private Set<String> chineseBigrams(String text) {
+        if (text == null || text.isBlank()) return Set.of();
+        int[] codePoints = text.codePoints().toArray();
+        Set<String> bigrams = new LinkedHashSet<>();
+        for (int i = 0; i + 1 < codePoints.length; i++) {
+            if (isHan(codePoints[i]) && isHan(codePoints[i + 1])) {
+                bigrams.add(new String(codePoints, i, 2));
+            }
+        }
+        return bigrams;
+    }
+
+    private boolean isHan(int codePoint) {
+        return Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN;
     }
 
     private double cosine(List<Double> left, List<Double> right) {
