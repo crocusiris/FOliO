@@ -10,7 +10,6 @@ import com.folio.dto.VideoRetrievalIntent;
 import com.folio.service.AgentTelemetry;
 import org.springframework.stereotype.Component;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.Function;
 
@@ -20,9 +19,6 @@ import java.util.function.Function;
  */
 @Component
 public class VideoAgentModel {
-
-    private static final int MAX_LEARNING_CONCEPTS = 7;
-    private static final int MAX_LEARNING_CONCEPT_EVIDENCE_IDS = 5;
 
     private final LlmGateway gateway;
     private final ObjectMapper objectMapper;
@@ -264,68 +260,26 @@ public class VideoAgentModel {
                                            AgentState.CriticResult previousCritique,
                                            String modeInstruction,
                                            EvidenceBinder evidenceBinder) throws Exception {
+        LearningExcerpts excerpts = new LearningExcerpts(evidenceBinder);
         String prompt = """
-                你是 Video Agent 的 Executor。按照 Plan 分析 EvidenceCatalog，生成简明、原子化、证据严丝合缝的学习笔记结构化草稿。
-                严格遵守以下规则：
-                1. 最终产物必须完整覆盖用户目标和 Plan 的每一项任务，按知识主题成体系排列且逻辑衔接自然，不得使用 EvidenceCatalog 之外的事实或常识补充。
-                2. 按用户目标，选出讲者在一段话内讲清楚的代表性原理。先填 evidenceIds，再只看对应原文提炼一个可核查的事实。优先选 4 到 5 个有代表性的概念，最多 7 个。所有字段非空，各概念的 claim 不得重复：
-                   - topic：简明知识点主题（不超过 18 字，不要写时间戳）；
-                   - claim：一句简明的核心结论（尽量不超过 45 字，一个结论只讲一个事实），严格只陈述 EvidenceCatalog 原文直接讲明的事实，保留原文限定词（如“有时”“可能”）和实际出现的中英文术语，严禁添加未直接陈述的分类定义或常识拔高；
-                   - question：紧扣该单一 claim 的简明自测提问（只写问题本身，不要写答案或时间戳；服务端会自动将 claim 作为答案并附上精确 [mm:ss] 时间戳）；
-                   - pitfall：与本概念 claim 同一知识点的常见误解及原文正误对照（一句话，不得引入本概念未绑定片段的内容，不要写时间戳）；
-                   - evidenceIds：先选一条语义完整的 ASR 目录项，只有讲解跨段才加相邻证据（上限 5 条）。每条证据都要直接支撑答案或易错点，逐项核对 ID 对应的原文。不得引用仅作过渡的语句、台标、乱码或字幕碎片。
-                3. suggestions 填写 1 到 2 条紧扣已绑定证据的复习建议，不得引入未绑定证据的新结论或新案例。
-                4. 如果存在 PreviousCritique 反馈，逐项补齐缺失的核心机理片段 ID、剔除无关的开头过渡句 ID 或水印 OCR ID，并确保 Plan 的每项任务都有对应 concept 完整覆盖。
-                5. 不得擅自增加行业、例题、题型、数量或类别要求。
-
-                只返回 JSON：
-                {
-                  "title": "学习笔记标题",
-                  "concepts": [
-                    {
-                      "evidenceIds": [2],
-                      "topic": "单一知识点主题",
-                      "claim": "完全由所选 evidenceIds 原文直接支撑的一句核心结论",
-                      "question": "紧扣该结论的自测提问？",
-                      "pitfall": "同一证据直接支撑的一句易错点"
-                    }
-                  ],
-                  "suggestions": ["紧扣已核验内容的复习建议"]
-                }
-
-                Plan:
-                """ + objectMapper.writeValueAsString(plan) + """
-
-                PreviousCritique:
-                """ + objectMapper.writeValueAsString(previousCritique) + """
+                你是学习笔记编辑。按用户目标从 Sentences 挑选 4 至 6 句能独立讲清核心知识的原句。
+                每个知识点只能选择一个 sentenceId。系统会把该原句逐字作为知识点结论和自测题答案，
+                并自动补齐四个栏目的时间戳和证据。你的任务是选择好句并围绕它提问。
+                只选主语明确、意思完整、读起来通顺的陈述。排除断句、识别错误、乱码、依赖上文的代词、提问和过渡语。
+                兼顾讲座不同阶段的重要原理，按知识关系组织。用户明确要求的主题必须覆盖。
+                topic 是精确简短的主题。question 必须能单靠原句完整回答，不能问原文没解释的原因。
+                pitfall 只写与该句直接相反的常见误解并纠正，不能加入其他事实、数字、机理或例子。
+                如果有反馈，在本次目录中重新选句并纠正遗漏。禁止自己填写时间戳、答案、引文或其他字段。
+                只返回 JSON，格式如下：
+                {"title":"本讲主题","concepts":[{"sentenceId":1,"topic":"主题","question":"问题？","pitfall":"易错点与更正"}],
+                 "suggestions":["围绕已选内容的复习建议"]}
 
                 UserGoal:
-                """ + context.userGoal() + """
-
-                EvidenceCatalog:
-                """ + evidenceBinder.toJson(objectMapper)
-                + modeSuffix("本次分析模式的额外产物要求：", modeInstruction);
-        return structuredChat("EXECUTOR", prompt, LearningDraft.class,
-                draft -> restoreBoundedLearningDraft(draft, evidenceBinder));
-    }
-
-    private AnalysisResult restoreBoundedLearningDraft(LearningDraft draft, EvidenceBinder binder) {
-        if (draft != null && draft.concepts() != null) {
-            if (draft.concepts().size() > MAX_LEARNING_CONCEPTS) {
-                throw new IllegalArgumentException(
-                        "学习笔记核心概念数量不得超过 " + MAX_LEARNING_CONCEPTS + " 个，请精选 4 到 5 个核心概念");
-            }
-            for (LearningDraft.Concept concept : draft.concepts()) {
-                if (concept == null || concept.evidenceIds() == null) continue;
-                LinkedHashSet<Integer> uniqueConceptIds = new LinkedHashSet<>(concept.evidenceIds());
-                if (uniqueConceptIds.size() > MAX_LEARNING_CONCEPT_EVIDENCE_IDS) {
-                    throw new IllegalArgumentException(
-                            "单个概念绑定的去重证据 ID 不得超过 " + MAX_LEARNING_CONCEPT_EVIDENCE_IDS + " 个，请保持结论单一原子化");
-                }
-            }
-        }
-        if (draft == null) throw new IllegalArgumentException("学习笔记不能为空");
-        return draft.restore(binder);
+                """ + context.userGoal() + "\nPlan:\n" + objectMapper.writeValueAsString(plan)
+                + "\nPreviousCritique:\n" + objectMapper.writeValueAsString(previousCritique)
+                + "\nSentences:\n" + objectMapper.writeValueAsString(excerpts.sentences())
+                + modeSuffix("服务端组装的目标格式，勿自行填写 sections：", modeInstruction);
+        return structuredChat("EXECUTOR", prompt, LearningExcerpts.Selection.class, excerpts::restore);
     }
 
     /** 兼容旧调用方：无模式指令时使用通用校验要求。 */
@@ -347,7 +301,9 @@ public class VideoAgentModel {
                     2. conclusions 中的每条结论是否都有 evidence.claim 的明确绑定；
                     3. 每条证据的 timestampMs 是否等于目录项 startMs，source 和 content 是否与同一目录项完全一致（同一时刻的 ASR、OCR 是各自独立的来源，逐条用被引来源与时间定位原文，不要求同时引用未使用的另一来源。sections 中标注的 [mm:ss] 与对应目录项的 time 一致即视为精确标注时间戳）；
                     4. 证据原文的语义是否真正支持绑定的结论：同一 claim 绑定多条互补证据时，按该 claim 绑定的全部证据联合语义核验是否完整支持结论且无无关水印噪声，结论有无超出所绑定证据；
-                    5. title、conclusions、evidence、suggestions 及模式明确要求的 sections 是否完整（易错点、自测题与大纲承载在对应 sections 中并复用该概念的已核验证据时间戳，无需在 conclusions 中重复列为独立条目，自测题采用问答形式即可）。
+                    5. 若为学习笔记，按顺序逐项核对大纲、重点、问答、易错点与绑定原文。自测题中“答”后的文字就是答案。
+                       核验问题是否被答案完整回答，易错点是否被原文纠正。不可用其他来源替代本条已绑定的证据。
+                    6. title、conclusions、evidence、suggestions 及模式明确要求的 sections 是否完整（易错点、自测题与大纲承载在对应 sections 中并复用该概念的已核验证据时间戳，无需在 conclusions 中重复列为独立条目，自测题采用问答形式即可）。
                     只按用户目标、Plan 和明确给出的模式要求验收；不得新增未约定的行业、例题、题型、数量、类别、固定措辞或格式要求。
                     长视频检索目录仅包含部分相关片段，大纲页提及但目录未展开或讲者明确略过的内容不视为遗漏或跳步；只要已提炼概念在 Plan 范围内成体系且逻辑衔接自然即可。
                     不得放宽原文、时间、来源、语义支持或覆盖要求，只有全部满足时 passed 才能为 true。
@@ -447,8 +403,8 @@ public class VideoAgentModel {
             String correction = "\n上次输出未通过校验（" + reason + "）。请严格返回合法 JSON，不要添加解释或代码块。";
             if (type == EvidenceBinder.Draft.class) {
                 correction += "请核对 conclusions 非空，每条结论逐字绑定 claim 和有效的整数 evidenceIds。";
-            } else if (type == LearningDraft.class) {
-                correction += "请核对 concepts 数量为 4 到 5 个（不超过 7 个）、每个 concept 绑定的去重整数 evidenceIds 不超过 5 个，所有字段非空且 claim 不重复。";
+            } else if (type == LearningExcerpts.Selection.class) {
+                correction += "请仅选择 4 到 6 个不同原句的 sentenceId，逐条核对编号，所有字段非空，不能输出 claim 或 evidenceIds。";
             }
             return validate.apply(parseJson(gateway.chat(stage, prompt + correction), type));
         }

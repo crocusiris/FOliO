@@ -180,49 +180,37 @@ class VideoAgentModelTest {
     }
 
     @Test
-    void executeUsesLearningDraftForFullLearningModeAndRetriesInvalidConceptsOnce() {
-        String validLearningDraft = """
-                {
-                  "title": "机器人学习核心笔记",
-                  "concepts": [
-                    {
-                      "topic": "梯度下降优化",
-                      "claim": "梯度下降通过迭代更新参数来最小化损失函数。",
-                      "evidenceIds": [1, 2],
-                      "question": "梯度下降如何最小化损失函数？",
-                      "pitfall": "误把梯度下降当成无需迭代的闭式求解。"
-                    }
-                  ],
-                  "suggestions": ["结合损失曲线核对每一步参数更新"]
-                }
+    void learningUsesOneOriginalSentenceAndRetriesUnknownIds() {
+        String draft = """
+                {"title":"梯度下降","concepts":[{"sentenceId":1,"topic":"梯度下降优化",
+                 "question":"梯度下降如何最小化损失函数？","pitfall":"不能忽略迭代过程。"}],
+                 "suggestions":["重看迭代过程"]}
                 """;
         when(gateway.chat(eq("EXECUTOR"), anyString()))
-                .thenReturn("""
-                        {
-                          "title": "过多证据绑定",
-                          "concepts": [
-                            {
-                              "topic": "复合概念",
-                              "claim": "过长复合结论",
-                              "evidenceIds": [1, 2, 3, 4, 5, 6, 7],
-                              "question": "问题？",
-                              "pitfall": "易错点"
-                            }
-                          ],
-                          "suggestions": ["复习"]
-                        }
-                        """, validLearningDraft);
+                .thenReturn(draft.replace(":1,", ":999,"), draft);
 
         AnalysisResult result = model.execute(context(), PLAN, NO_CRITIQUE, FULL_LEARNING_INSTRUCTION);
-
         assertEquals(List.of("梯度下降通过迭代更新参数来最小化损失函数。"), result.conclusions());
-        assertEquals(2, result.evidence().size());
-        assertEquals(List.of("outline", "keypoints", "quiz", "pitfalls"),
-                result.sections().stream().map(AnalysisResult.Section::key).toList());
+        assertEquals(1, result.evidence().size());
         assertEquals(List.of("问：梯度下降如何最小化损失函数？ 答：梯度下降通过迭代更新参数来最小化损失函数。 [02:00]"),
                 result.sections().get(2).items());
         verify(gateway, times(2)).chat(eq("EXECUTOR"), anyString());
         verify(telemetry).incrementCurrent("structuredOutputRetries", 1);
+    }
+
+    @Test
+    void excerptIdSelectsTheRightSentenceWithinTheRightTimeWindow() {
+        var segments = List.of(
+                new VideoContext.VideoSegment(0, 15000, "过渡。", List.of("Slide"), List.of()),
+                new VideoContext.VideoSegment(15000, 30000, "第一句。学习率控制步长。", List.of(), List.of()));
+        var excerpts = new LearningExcerpts(EvidenceBinder.fromSegments(segments));
+        var choice = new LearningExcerpts.Choice(4, "学习率", "什么控制步长？", "注意学习率的作用。");
+        var result = excerpts.restore(new LearningExcerpts.Selection("课", List.of(choice), List.of("复习")));
+        assertEquals(List.of("学习率控制步长。"), result.conclusions());
+        assertEvidence(result.evidence().getFirst(), 15000, "ASR", "第一句。学习率控制步长。");
+        assertTrue(result.sections().stream().allMatch(section -> section.items().getFirst().endsWith("[00:15]")));
+        assertThrows(IllegalArgumentException.class, () -> excerpts.restore(
+                new LearningExcerpts.Selection("课", List.of(choice, choice), List.of("复习"))));
     }
 
     private static VideoContext context() {
