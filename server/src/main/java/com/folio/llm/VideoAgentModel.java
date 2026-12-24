@@ -217,7 +217,7 @@ public class VideoAgentModel {
         try {
             EvidenceBinder evidenceBinder = EvidenceBinder.from(context);
             if (usesLearningDraft(modeInstruction)) {
-                return executeLearning(context, plan, previousCritique, modeInstruction, evidenceBinder);
+                return executeLearning(context, plan, previousCritique, evidenceBinder);
             }
             String prompt = """
                     你是 Video Agent 的 Executor。按照 Plan 分析 EvidenceCatalog 并生成简明、准确的结构化产物。
@@ -258,28 +258,37 @@ public class VideoAgentModel {
     private AnalysisResult executeLearning(VideoContext context,
                                            AgentState.AgentPlan plan,
                                            AgentState.CriticResult previousCritique,
-                                           String modeInstruction,
                                            EvidenceBinder evidenceBinder) throws Exception {
         LearningExcerpts excerpts = new LearningExcerpts(evidenceBinder);
+        String selectPrompt = """
+                你负责选材。挑选 8 至 12 个独立完整的核心原理，逐条拷贝原句已有的 sentenceId，编号允许不连续，禁止按数组下标猜测。
+                优先选择完整、主语明确、术语清楚的陈述。剔除识别错误、首尾不全、代词所指不明、
+                依赖邻句补充、问句、页眉和水印。优先主语明确且有定义、原理或因果关系的原句，避免重复列举特例。覆盖用户明确指定的内容和课程主要阶段。
+                如果可用的原句不足八个，按实际数量选择，禁止凑数。
+                只输出 JSON，格式为 {"sentenceIds":[1,2,3]}。
+
+                UserGoal:
+                """ + context.userGoal() + "\nPreviousCritique:\n" + objectMapper.writeValueAsString(previousCritique)
+                + "\nSentences:\n" + objectMapper.writeValueAsString(excerpts.sentences());
+        var candidates = structuredChat("LEARNING_SELECTION", selectPrompt,
+                LearningExcerpts.Shortlist.class, excerpts::shortlist);
+        // Never give the writer the other segments or the rejected draft as an alternative source of facts.
         String prompt = """
-                你是学习笔记编辑。按用户目标从 Sentences 挑选 4 至 6 句能独立讲清核心知识的原句。
-                每个知识点只能选择一个 sentenceId。answer 是原句的简洁释义，也是自测答案。服务端用编号取回原始证据，
-                并自动补齐四个栏目的时间戳和证据。每条 answer 只写一句话，控制在 35 字以内。补全主语，去除口语杂音，保持原句中的条件和范围。
-                优先选择主语明确、意思完整的 ASR 陈述。排除断句、识别错误、乱码、依赖上文的代词、提问和过渡语。术语或主语不明时换句。严禁在答案或易错点中添加另一原句的内容。
-                兼顾讲座不同阶段的重要原理，按知识关系组织。用户明确要求的主题必须覆盖。
-                topic 是精确简短的主题。question 必须能单靠原句完整回答，不能问原文没解释的原因。
-                pitfall 只写与该句直接相反的常见误解并纠正，不能加入其他事实、数字、机理或例子。
-                如果有反馈，在本次目录中重新选句并纠正遗漏。禁止自己填写时间戳、原始引文或其他字段。
-                只返回 JSON，格式如下：
-                {"title":"本讲主题","concepts":[{"sentenceId":1,"topic":"主题","question":"问题？","answer":"只概括该句中的一个事实","pitfall":"易错点与更正"}],
-                 "suggestions":["围绕已选内容的复习建议"]}
+                你是课程笔记编辑。按目标从候选原句中精选 3 至 5 条具有内在联系的核心原理，按知识关系组织。选择主语和结论均清楚的句子，有缺字、错字、语病的不要选。
+                每个知识点只使用一个不同的 sentenceId。候选不足三条时按实际数量填写。只概括该句，绝对不能借用其他句子和背景知识。
+                按如下步骤填写：先选一句主语明确、无转写错误的陈述，仅保留它的一个主要事实作为 answer，
+                answer 必须是能独立阅读的完整陈述句，要包含明确主语、谓语和必要限定条件。不得只写名词短语。纠正口语停顿但不另作推断。再设计一道只问该事实的问题。
+                misreading 只填一句与 answer 直接相反的错误说法，尽量只改变一个限定词或否定词。禁止引入新术语、例子和额外条件。不要写前缀或解释，程序会用 answer 作为正确解释。
+                排除需要猜测主语或拼接多句才能作答的素材。复习建议只针对选中主题，不要扩展新知识。
+                各条目不能重复，无需填写时间。只输出以下 JSON 结构：
+                {"title":"主题","concepts":[{"sentenceId":1,"topic":"主题","question":"问题？","answer":"单一事实","misreading":"直接相反的错误陈述"}],
+                "suggestions":["复习建议"]}
 
                 UserGoal:
                 """ + context.userGoal() + "\nPlan:\n" + objectMapper.writeValueAsString(plan)
-                + "\nPreviousCritique:\n" + objectMapper.writeValueAsString(previousCritique)
-                + "\nSentences:\n" + objectMapper.writeValueAsString(excerpts.sentences())
-                + modeSuffix("服务端组装的目标格式，勿自行填写 sections：", modeInstruction);
-        return structuredChat("EXECUTOR", prompt, LearningExcerpts.Selection.class, excerpts::restore);
+                + "\nSentences:\n" + objectMapper.writeValueAsString(candidates);
+        return structuredChat("EXECUTOR", prompt, LearningExcerpts.Selection.class,
+                selection -> excerpts.restore(selection, candidates));
     }
 
     /** 兼容旧调用方：无模式指令时使用通用校验要求。 */
@@ -444,7 +453,7 @@ public class VideoAgentModel {
             if (type == EvidenceBinder.Draft.class) {
                 correction += "请核对 conclusions 非空，每条结论逐字绑定 claim 和有效的整数 evidenceIds。";
             } else if (type == LearningExcerpts.Selection.class) {
-                correction += "请仅选择 4 到 6 个不同原句的 sentenceId，逐条核对编号，所有字段非空，不能输出 claim 或 evidenceIds。";
+                correction += "请仅选择 3 到 5 个不同原句的 sentenceId，逐条核对编号，所有字段非空，不能输出 claim 或 evidenceIds。";
             }
             return validate.apply(parseJson(gateway.chat(stage, prompt + correction), type));
         }

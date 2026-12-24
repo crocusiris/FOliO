@@ -181,9 +181,10 @@ class VideoAgentModelTest {
 
     @Test
     void learningUsesOneOriginalSentenceAndRetriesUnknownIds() {
+        when(gateway.chat(eq("LEARNING_SELECTION"), anyString())).thenReturn("{\"sentenceIds\":[1]}");
         String draft = """
                 {"title":"梯度下降","concepts":[{"sentenceId":1,"topic":"梯度下降优化",
-                 "question":"梯度下降如何最小化损失函数？","answer":"梯度下降通过迭代更新参数来最小化损失函数。","pitfall":"不能忽略迭代过程。"}],
+                 "question":"梯度下降如何最小化损失函数？","answer":"梯度下降通过迭代更新参数来最小化损失函数。","misreading":"梯度下降无需迭代更新参数。"}],
                  "suggestions":["重看迭代过程"]}
                 """;
         when(gateway.chat(eq("EXECUTOR"), anyString()))
@@ -194,8 +195,25 @@ class VideoAgentModelTest {
         assertEquals(1, result.evidence().size());
         assertEquals(List.of("问：梯度下降如何最小化损失函数？ 答：梯度下降通过迭代更新参数来最小化损失函数。 [02:00]"),
                 result.sections().get(2).items());
+        assertEquals("误读：“梯度下降无需迭代更新参数。”　纠正：梯度下降通过迭代更新参数来最小化损失函数。 [02:00]",
+                result.sections().get(3).items().getFirst());
         verify(gateway, times(2)).chat(eq("EXECUTOR"), anyString());
         verify(telemetry).incrementCurrent("structuredOutputRetries", 1);
+    }
+
+    @Test
+    void filteredSentenceIdsRemainContiguousAndResolveOriginalTimestamps() {
+        var segments = java.util.stream.IntStream.range(0, 11)
+                .mapToObj(i -> new VideoContext.VideoSegment(i * 15000, (i + 1) * 15000,
+                        "所以。第" + i + "步更新的参数会影响下一次的预测结果。", List.of(), List.of())).toList();
+        var excerpts = new LearningExcerpts(EvidenceBinder.fromSegments(segments));
+        assertEquals(11, excerpts.sentences().size());
+        var picked = excerpts.shortlist(new LearningExcerpts.Shortlist(List.of(11)));
+        assertEquals("第10步更新的参数会影响下一次的预测结果。", picked.getFirst().text());
+        var choice = new LearningExcerpts.Choice(11, "更新", "影响什么？", "影响下一次的预测结果。", "无影响。");
+        var result = excerpts.restore(new LearningExcerpts.Selection("课", List.of(choice), List.of()), picked);
+        assertEvidence(result.evidence().getFirst(), 150000, "ASR", "所以。第10步更新的参数会影响下一次的预测结果。");
+        assertThrows(IllegalArgumentException.class, () -> excerpts.shortlist(new LearningExcerpts.Shortlist(List.of(12))));
     }
 
     @Test
@@ -205,12 +223,17 @@ class VideoAgentModelTest {
                 new VideoContext.VideoSegment(15000, 30000, "第一句。学习率控制步长。", List.of(), List.of()));
         var excerpts = new LearningExcerpts(EvidenceBinder.fromSegments(segments));
         var choice = new LearningExcerpts.Choice(4, "学习率", "什么控制步长？", "学习率控制步长。", "注意学习率的作用。");
-        var result = excerpts.restore(new LearningExcerpts.Selection("课", List.of(choice), List.of("复习")));
+        var picked = excerpts.shortlist(new LearningExcerpts.Shortlist(List.of(4, 4)));
+        assertEquals(1, picked.size());
+        var selection = new LearningExcerpts.Selection("课", List.of(choice), List.of("复习"));
+        assertThrows(IllegalArgumentException.class, () -> excerpts.restore(selection,
+                excerpts.shortlist(new LearningExcerpts.Shortlist(List.of(3)))));
+        var result = excerpts.restore(selection, picked);
         assertEquals(List.of("学习率控制步长。"), result.conclusions());
         assertEvidence(result.evidence().getFirst(), 15000, "ASR", "第一句。学习率控制步长。");
         assertTrue(result.sections().stream().allMatch(section -> section.items().getFirst().endsWith("[00:15]")));
         assertThrows(IllegalArgumentException.class, () -> excerpts.restore(
-                new LearningExcerpts.Selection("课", List.of(choice, choice), List.of("复习"))));
+                new LearningExcerpts.Selection("课", List.of(choice, choice), List.of("复习")), picked));
     }
 
     @Test
