@@ -206,3 +206,72 @@ test('a late follow-up from the previous plan cannot append to a revision of the
   assert.equal(workspace.sidebar.value.followUpLoading, false)
   assert.equal(workspace.sidebar.value.rerunLoading, false)
 })
+
+test('legacy dovideo draft keys migrate smoothly to folio keys on open', async () => {
+  localStorage.setItem('dovideo:goal:7', '整理课程要点')
+  localStorage.setItem('dovideo:mode:7', 'LEARNING')
+  const requested = []
+  globalThis.fetch = async url => {
+    requested.push(url)
+    return json({ state: 'NOT_STARTED' })
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  assert.equal(workspace.sidebar.value.goal, '整理课程要点')
+  assert.equal(workspace.sidebar.value.analysisMode, 'LEARNING')
+  assert.equal(localStorage.getItem('folio:goal:7'), '整理课程要点')
+  assert.equal(localStorage.getItem('folio:mode:7'), 'LEARNING')
+  assert.equal(localStorage.getItem('dovideo:goal:7'), null)
+  assert.equal(localStorage.getItem('dovideo:mode:7'), null)
+  const statusUrl = requested.find(url => url.startsWith('/analysis/analysis-status'))
+  assert.ok(statusUrl)
+  const params = new URLSearchParams(statusUrl.split('?')[1])
+  assert.equal(params.get('goal'), '整理课程要点')
+  assert.equal(params.get('mode'), 'LEARNING')
+})
+
+test('existing folio draft keys take precedence and new saves write only folio keys', async () => {
+  localStorage.setItem('folio:goal:7', '新版目标')
+  localStorage.setItem('folio:mode:7', 'REVIEW')
+  localStorage.setItem('dovideo:goal:7', '旧版目标')
+  localStorage.setItem('dovideo:mode:7', 'LEARNING')
+  globalThis.fetch = async () => json({ state: 'NOT_STARTED' })
+  const workspace = setup()
+  await workspace.openAgent(item)
+  assert.equal(workspace.sidebar.value.goal, '新版目标')
+  assert.equal(workspace.sidebar.value.analysisMode, 'REVIEW')
+
+  workspace.sidebar.value.goal = '  更新后的目标  '
+  workspace.sidebar.value.analysisMode = 'CREATION'
+  await workspace.submitAgent()
+  assert.equal(localStorage.getItem('folio:goal:7'), '更新后的目标')
+  assert.equal(localStorage.getItem('folio:mode:7'), 'CREATION')
+  assert.equal(localStorage.getItem('dovideo:goal:7'), null)
+  assert.equal(localStorage.getItem('dovideo:mode:7'), null)
+})
+
+test('failed storage migration preserves legacy drafts and keeps them usable', async () => {
+  localStorage.setItem('dovideo:goal:7', '保留旧草稿')
+  localStorage.setItem('dovideo:mode:7', 'REVIEW')
+  localStorage.setItem = () => { throw new DOMException('Storage full', 'QuotaExceededError') }
+  globalThis.fetch = async () => json({ state: 'NOT_STARTED' })
+  const workspace = setup()
+  await workspace.openAgent(item)
+  assert.equal(workspace.sidebar.value.goal, '保留旧草稿')
+  assert.equal(workspace.sidebar.value.analysisMode, 'REVIEW')
+  assert.equal(localStorage.getItem('dovideo:goal:7'), '保留旧草稿')
+  assert.equal(localStorage.getItem('dovideo:mode:7'), 'REVIEW')
+})
+
+test('discardMediaWorkspace removes both folio and legacy dovideo draft keys', () => {
+  localStorage.setItem('folio:goal:7', '新目标')
+  localStorage.setItem('folio:mode:7', 'LEARNING')
+  localStorage.setItem('dovideo:goal:7', '旧目标')
+  localStorage.setItem('dovideo:mode:7', 'REVIEW')
+  const workspace = setup()
+  workspace.discardMediaWorkspace(7)
+  assert.equal(localStorage.getItem('folio:goal:7'), null)
+  assert.equal(localStorage.getItem('folio:mode:7'), null)
+  assert.equal(localStorage.getItem('dovideo:goal:7'), null)
+  assert.equal(localStorage.getItem('dovideo:mode:7'), null)
+})

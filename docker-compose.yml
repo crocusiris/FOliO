@@ -5,8 +5,8 @@ services:
       - "127.0.0.1:3307:3306"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
-      MYSQL_DATABASE: media_db
-      MYSQL_USER: ${MYSQL_APP_USER:-dovideo}
+      MYSQL_DATABASE: ${DB_NAME:-folio}
+      MYSQL_USER: ${MYSQL_APP_USER:-folio}
       MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       TZ: Asia/Shanghai
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
@@ -108,7 +108,7 @@ services:
     environment:
       SERVER_ADDRESS: 0.0.0.0
       MANAGEMENT_ADDRESS: 0.0.0.0
-      DB_URL: jdbc:mysql://mysql:3306/media_db?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8&allowPublicKeyRetrieval=true
+      DB_URL: jdbc:mysql://mysql:3306/${DB_NAME:-folio}?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8&allowPublicKeyRetrieval=true
       REDIS_HOST: redis
       MINIO_ENDPOINT: http://minio:9000
       # 播放链接由浏览器直接访问，必须用宿主机可达的地址签名

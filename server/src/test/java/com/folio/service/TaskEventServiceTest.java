@@ -15,7 +15,10 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
 class TaskEventServiceTest {
@@ -47,6 +50,15 @@ class TaskEventServiceTest {
         events.publishAnalysis(7L, "goal", AnalysisMode.LEARNING, TaskStatus.completed("learning result"), TaskStage.COMPLETED);
         mvc.perform(asyncDispatch(learning));
         assertTrue(learning.getResponse().getContentAsString().contains("learning result"));
+    }
+
+    @Test
+    void publishesTaskEventsToFolioRedisChannel() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        TaskEventService events = new TaskEventService(redis, new ObjectMapper());
+        assertEquals("folio:task-events", TaskEventService.REDIS_CHANNEL);
+        events.publishAnalysis(7L, "goal", AnalysisMode.GENERAL, TaskStatus.completed("done"), TaskStage.COMPLETED);
+        verify(redis).convertAndSend(eq("folio:task-events"), anyString());
     }
 
     @RestController

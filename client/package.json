@@ -1,7 +1,8 @@
 {
-  "name": "client",
+  "name": "folio-client",
   "private": true,
   "version": "0.0.0",
+  "description": "FOliO web workbench",
   "type": "module",
   "scripts": {
     "dev": "vite",

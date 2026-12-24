@@ -152,7 +152,7 @@ cp .env.example .env
 编辑 `.env`，替换数据库、Redis、MinIO、Qdrant 的示例密码，并填入 `SILICONFLOW_API_KEY`。
 
 > **提示**：
-> - 全新初始化数据库时，`DB_USERNAME` 与 `MYSQL_APP_USER` 必须一致。
+> - 全新初始化数据库时，`DB_USERNAME` 与 `MYSQL_APP_USER` 必须一致，且 `DB_NAME` 需与 `DB_URL` 中的库名一致（默认库名、数据库应用账号与 `MINIO_ACCESS_KEY` 均为 `folio`）。
 > - 默认 LLM 为 `deepseek-ai/DeepSeek-V3.2`，Embedding 为 `BAAI/bge-m3`，ASR 为 `TeleAI/TeleSpeechASR`。
 > - 若在部分 Linux 环境下使用静态版 `ffmpeg` 访问 `http://localhost:9000` 出现 DNS 解析异常，可将 `MINIO_PUBLIC_ENDPOINT` 设为 `http://127.0.0.1:9000`。
 
@@ -209,7 +209,11 @@ docker compose --env-file .env --profile app up -d --build
 docker compose --env-file .env down
 ```
 
----
+### 旧版本升级
+
+- 新库、应用账号和 MinIO 默认账号均为 `folio`。已有数据可继续使用原账号、桶和数据库，设置 `DB_NAME` 和 `DB_URL` 指向同一个库。初始化参数不会重命名现有库或用户。
+- 如需更换库名，先停写并备份，在新建的 `folio` 库中恢复数据和 `flyway_schema_history`，授予应用账号对应权限。核对迁移版本、行数与对象读写后再切换，保留原库用于回滚。
+- 浏览器首次打开旧视频时会迁移目标与模式草稿。Redis 任务事件频道已改为 `folio:task-events`，请同步升级所有实例。
 
 ## MCP Server 接入（可选）
 

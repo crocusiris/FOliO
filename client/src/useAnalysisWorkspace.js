@@ -782,6 +782,8 @@ export function useAnalysisWorkspace({
     try {
       localStorage.removeItem(goalDraftKey(mediaId))
       localStorage.removeItem(modeDraftKey(mediaId))
+      localStorage.removeItem(legacyGoalDraftKey(mediaId))
+      localStorage.removeItem(legacyModeDraftKey(mediaId))
     } catch {
       // Storage being unavailable should not block media deletion.
     }
@@ -854,45 +856,71 @@ function formatDuration(value) {
 }
 
 function goalDraftKey(mediaId) {
+  return `folio:goal:${mediaId}`
+}
+
+function legacyGoalDraftKey(mediaId) {
   return `dovideo:goal:${mediaId}`
 }
 
-function loadGoalDraft(mediaId) {
+function readMigratedDraft(key, legacyKey, fallback) {
   try {
-    return localStorage.getItem(goalDraftKey(mediaId)) || DEFAULT_GOAL
+    const current = localStorage.getItem(key)
+    if (current) return current
+    const legacy = localStorage.getItem(legacyKey)
+    if (!legacy) return fallback
+    try {
+      localStorage.setItem(key, legacy)
+      localStorage.removeItem(legacyKey)
+    } catch {
+      // Quota or private mode failure keeps the legacy draft intact for a later retry.
+    }
+    return legacy
   } catch {
-    return DEFAULT_GOAL
+    return fallback
   }
 }
 
-function saveGoalDraft(mediaId, goal) {
-  if (!mediaId || !goal?.trim()) return
+function writeDraft(key, legacyKey, value) {
   try {
-    localStorage.setItem(goalDraftKey(mediaId), goal.trim())
+    localStorage.setItem(key, value)
+    try {
+      localStorage.removeItem(legacyKey)
+    } catch {
+      // The new key is already persisted; legacy cleanup is best-effort.
+    }
   } catch {
     // Private browsing can disable storage; the current session still works.
   }
 }
 
+function loadGoalDraft(mediaId) {
+  if (!mediaId) return DEFAULT_GOAL
+  return readMigratedDraft(goalDraftKey(mediaId), legacyGoalDraftKey(mediaId), DEFAULT_GOAL)
+}
+
+function saveGoalDraft(mediaId, goal) {
+  const trimmed = goal?.trim()
+  if (!mediaId || !trimmed) return
+  writeDraft(goalDraftKey(mediaId), legacyGoalDraftKey(mediaId), trimmed)
+}
+
 function modeDraftKey(mediaId) {
+  return `folio:mode:${mediaId}`
+}
+
+function legacyModeDraftKey(mediaId) {
   return `dovideo:mode:${mediaId}`
 }
 
 function loadModeDraft(mediaId) {
-  try {
-    return localStorage.getItem(modeDraftKey(mediaId)) || 'GENERAL'
-  } catch {
-    return 'GENERAL'
-  }
+  if (!mediaId) return 'GENERAL'
+  return readMigratedDraft(modeDraftKey(mediaId), legacyModeDraftKey(mediaId), 'GENERAL')
 }
 
 // 只持久化“具体模式”。AUTO 是临时选择,落定后才是真实模式;绝不把 AUTO 写进草稿,
 // 否则重开时会用 AUTO 去查状态(后端按 GENERAL 解析),反而查不回真正的结果。
 function saveModeDraft(mediaId, mode) {
   if (!mediaId || !mode || mode === 'AUTO') return
-  try {
-    localStorage.setItem(modeDraftKey(mediaId), mode)
-  } catch {
-    // Private browsing can disable storage; the current session still works.
-  }
+  writeDraft(modeDraftKey(mediaId), legacyModeDraftKey(mediaId), mode)
 }

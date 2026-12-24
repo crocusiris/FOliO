@@ -31,9 +31,18 @@ for variable in \
   fi
 done
 
-if [[ ! -d mysql/data/mysql && "${DB_USERNAME:-}" != "${MYSQL_APP_USER:-dovideo}" ]]; then
+if [[ ! -d mysql/data/mysql && "${DB_USERNAME:-}" != "${MYSQL_APP_USER:-folio}" ]]; then
   echo "DB_USERNAME and MYSQL_APP_USER must match for a fresh database." >&2
   exit 1
+fi
+
+if [[ ! -d mysql/data/mysql && -n "${DB_URL:-}" ]]; then
+  db_url_without_query="${DB_URL%%\?*}"
+  db_url_name="${db_url_without_query##*/}"
+  if [[ "$db_url_name" != "${DB_NAME:-folio}" ]]; then
+    echo "DB_URL database ($db_url_name) and DB_NAME (${DB_NAME:-folio}) must match for a fresh database." >&2
+    exit 1
+  fi
 fi
 
 java_version="$(java -version 2>&1 | awk -F '"' '/version/ { print $2; exit }')"
