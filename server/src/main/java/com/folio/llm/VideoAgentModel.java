@@ -268,7 +268,7 @@ public class VideoAgentModel {
                 你是 Video Agent 的 Executor。按照 Plan 分析 EvidenceCatalog，生成简明、原子化、证据严丝合缝的学习笔记结构化草稿。
                 严格遵守以下规则：
                 1. 最终产物必须完整覆盖用户目标和 Plan 的每一项任务，按知识主题成体系排列且逻辑衔接自然，不得使用 EvidenceCatalog 之外的事实或常识补充。
-                2. 先为每项任务找到能独立说明核心概念的原文，再只看选中的证据写该概念。优先选 4 到 5 个有代表性的概念，最多 7 个。所有字段非空，各概念的 claim 不得重复：
+                2. 按用户目标，选出讲者在一段话内讲清楚的代表性原理。先填 evidenceIds，再只看对应原文提炼一个可核查的事实。优先选 4 到 5 个有代表性的概念，最多 7 个。所有字段非空，各概念的 claim 不得重复：
                    - topic：简明知识点主题（不超过 18 字，不要写时间戳）；
                    - claim：一句简明的核心结论（尽量不超过 45 字，一个结论只讲一个事实），严格只陈述 EvidenceCatalog 原文直接讲明的事实，保留原文限定词（如“有时”“可能”）和实际出现的中英文术语，严禁添加未直接陈述的分类定义或常识拔高；
                    - question：紧扣该单一 claim 的简明自测提问（只写问题本身，不要写答案或时间戳；服务端会自动将 claim 作为答案并附上精确 [mm:ss] 时间戳）；
@@ -283,11 +283,11 @@ public class VideoAgentModel {
                   "title": "学习笔记标题",
                   "concepts": [
                     {
+                      "evidenceIds": [2],
                       "topic": "单一知识点主题",
-                      "claim": "完全由下方 evidenceIds 原文直接支撑的一句核心结论",
+                      "claim": "完全由所选 evidenceIds 原文直接支撑的一句核心结论",
                       "question": "紧扣该结论的自测提问？",
-                      "pitfall": "完全由下方同一组 evidenceIds 原文直接支撑的一句易错点",
-                      "evidenceIds": [2]
+                      "pitfall": "同一证据直接支撑的一句易错点"
                     }
                   ],
                   "suggestions": ["紧扣已核验内容的复习建议"]
@@ -345,7 +345,7 @@ public class VideoAgentModel {
                     逐项检查并验收：
                     1. 是否完整覆盖用户目标和 Planner 的全部任务（逐条核对，用户明确指定的内容不得遗漏）；
                     2. conclusions 中的每条结论是否都有 evidence.claim 的明确绑定；
-                    3. 每条证据的 timestampMs 是否等于目录项 startMs，source 和 content 是否与同一目录项完全一致（同一时间戳可同时存在 ASR 和 OCR 两条互补证据记录；sections 中标注的 [mm:ss] 与对应目录项的 time 一致即视为精确标注时间戳）；
+                    3. 每条证据的 timestampMs 是否等于目录项 startMs，source 和 content 是否与同一目录项完全一致（同一时刻的 ASR、OCR 是各自独立的来源，逐条用被引来源与时间定位原文，不要求同时引用未使用的另一来源。sections 中标注的 [mm:ss] 与对应目录项的 time 一致即视为精确标注时间戳）；
                     4. 证据原文的语义是否真正支持绑定的结论：同一 claim 绑定多条互补证据时，按该 claim 绑定的全部证据联合语义核验是否完整支持结论且无无关水印噪声，结论有无超出所绑定证据；
                     5. title、conclusions、evidence、suggestions 及模式明确要求的 sections 是否完整（易错点、自测题与大纲承载在对应 sections 中并复用该概念的已核验证据时间戳，无需在 conclusions 中重复列为独立条目，自测题采用问答形式即可）。
                     只按用户目标、Plan 和明确给出的模式要求验收；不得新增未约定的行业、例题、题型、数量、类别、固定措辞或格式要求。

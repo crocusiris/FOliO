@@ -169,7 +169,9 @@ public class AgentLoopService {
         if (plan == null && savedState != null) plan = savedState.plan();
         boolean shouldPersist = false;
         if (plan == null) {
-            plan = agentModel.plan(context, planInstruction(profile));
+            plan = modeOf(profile) == AnalysisMode.LEARNING
+                    ? learningPlan(context.userGoal())
+                    : agentModel.plan(context, planInstruction(profile));
             shouldPersist = true;
         }
         if (!isPlanValid(plan)) {
@@ -182,6 +184,15 @@ public class AgentLoopService {
             checkpointService.savePlan(mediaId, context.userGoal(), modeOf(profile), plan);
         }
         return plan;
+    }
+
+    // The learning profile has a fixed output contract. Keep the complete user request
+    // in the plan so a slide listing other topics cannot turn them into extra requirements.
+    private static AgentState.AgentPlan learningPlan(String goal) {
+        return new AgentState.AgentPlan(goal, List.of(
+                "覆盖用户明确指定的主题和要求，按知识主题组织大纲和核心原理。",
+                "每个核心知识点给出同一证据可核对的易错点和自测题，附明确答案。",
+                "逐项标注出处和回看时间，确保每个论断都能从所引片段得到。"));
     }
 
     private AgentState executeRound(Long mediaId,
@@ -405,6 +416,11 @@ public class AgentLoopService {
                                                     AgentState.CriticResult critique,
                                                     ModeProfile profile) {
         if (critique == null || safeList(critique.missingRequirements()).isEmpty()) return currentPlan;
+        // Feedback and refreshed evidence still reach the Executor. The rubric must
+        // stay the same between attempts, even when the first draft missed a requirement.
+        if (modeOf(profile) == AnalysisMode.LEARNING && currentPlan.equals(learningPlan(context.userGoal()))) {
+            return currentPlan;
+        }
 
         try {
             AgentState.AgentPlan revisedPlan = agentModel.replan(
