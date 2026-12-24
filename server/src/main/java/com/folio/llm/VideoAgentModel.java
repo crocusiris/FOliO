@@ -10,6 +10,7 @@ import com.folio.dto.VideoRetrievalIntent;
 import com.folio.service.AgentTelemetry;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.Function;
 
@@ -19,6 +20,9 @@ import java.util.function.Function;
  */
 @Component
 public class VideoAgentModel {
+
+    private static final int MAX_LEARNING_CONCEPTS = 7;
+    private static final int MAX_LEARNING_CONCEPT_EVIDENCE_IDS = 5;
 
     private final LlmGateway gateway;
     private final ObjectMapper objectMapper;
@@ -38,9 +42,11 @@ public class VideoAgentModel {
     public AgentState.AgentPlan plan(VideoContext context, String modeInstruction) {
         try {
             String prompt = """
-                    你是 Video Agent 的 Planner。理解用户目标，并拆成 1 到 5 个可执行任务。
+                    你是 Video Agent 的 Planner。理解用户目标，并按实际需求拆成 1 到 5 个可执行任务，优先列出用户要求的产物和验收条件。
                     任务必须能够仅依靠 EvidenceCatalog 中的 ASR、OCR 和时间戳证据完成。
-                    只拆解用户目标和明确给出的模式要求，可用现有材料简洁覆盖；不得自行增加行业、例题、题型、数量、类别或格式要求。
+                    用户要求概括时，每项任务只描述一个可以验证的动作。不得把视频目录扩展为必答清单。用户明确指定的主题和要求必须全部保留。
+                    严禁把 Overview/大纲页罗列但当前片段未展开的主题、一句话带过的算法名或具体案例清单写入 tasks。
+                    只拆解用户目标和明确给出的模式要求，可用现有材料简洁覆盖；不得自行增加行业、例题、题型、数量、类别或格式要求，也不得预设原文未直接出现的固定译名或对比项。
                     任务按执行顺序排列，每项只描述一个可验证的分析动作。
                     只返回 JSON：
                     {
@@ -71,11 +77,11 @@ public class VideoAgentModel {
                                        String modeInstruction) {
         try {
             String prompt = """
-                    你是 Video Agent 的 Planner。Critic 发现当前计划遗漏了用户要求，请修订计划。
-                    保留仍然有效的任务，只补充或调整遗漏部分，最终保持 1 到 5 个有序、可验证的任务。
-                    任务必须能够仅依靠 EvidenceCatalog 中的 ASR、OCR 和时间戳证据完成。
-                    只拆解用户目标和明确给出的模式要求，可用现有材料简洁覆盖；不得自行增加行业、例题、题型、数量、类别或格式要求。
-                    Critic 中超出这些要求的意见不纳入计划。
+                    你是 Video Agent 的 Planner。Critic 发现当前计划与当前可用证据存在偏差，请修订计划。
+                    保持 1 到 5 个有证据可核对的任务。必须保留用户明确提出的要求，缺少证据时说明缺口，禁止为通过核验而取消任务。
+                    仅对模型擅自引入且与用户目标无关的内容做删减。根据已有反馈补充遗漏的目标。
+                    严禁在任务中罗列具体案例清单、顺带提及的算法名或时间戳列表；只拆解用户目标和明确给出的模式要求，可用现有材料简洁覆盖；不得自行增加行业、例题、题型、数量、类别或格式要求。
+                    Critic 中超出这些要求或当前 EvidenceCatalog 无法完整支撑的意见不纳入计划。
                     只返回 JSON：
                     {
                       "understoodGoal": "修订后对用户目标的明确理解",
@@ -214,10 +220,13 @@ public class VideoAgentModel {
                                   String modeInstruction) {
         try {
             EvidenceBinder evidenceBinder = EvidenceBinder.from(context);
+            if (usesLearningDraft(modeInstruction)) {
+                return executeLearning(context, plan, previousCritique, modeInstruction, evidenceBinder);
+            }
             String prompt = """
                     你是 Video Agent 的 Executor。按照 Plan 分析 EvidenceCatalog 并生成简明、准确的结构化产物。
                     逐项执行 Plan 中的任务，最终产物必须覆盖用户目标和 Plan 的全部任务，不得使用目录之外的事实。
-                    conclusions 中的每条结论都必须有确切证据，并至少绑定一个 EvidenceCatalog.id。
+                    conclusions 中的每条结论都必须有确切证据，并只绑定 1 到 3 个直接支撑该结论语义的 EvidenceCatalog.id（严禁绑入水印、残缺片段或无关相邻条目）。
                     evidence.claim 必须原样复制它所支持的 conclusion，evidenceIds 只能填写目录中真实支持该结论的整数 ID。
                     不得编写或改写证据原文，不得填写时间戳或来源；服务端会根据 ID 还原原文、startMs 和来源。
                     如果存在 Critic 反馈，只修正其中与用户目标、Plan 或模式要求一致的问题，并保留已经核验通过的结论和证据绑定。
@@ -250,6 +259,75 @@ public class VideoAgentModel {
         }
     }
 
+    private AnalysisResult executeLearning(VideoContext context,
+                                           AgentState.AgentPlan plan,
+                                           AgentState.CriticResult previousCritique,
+                                           String modeInstruction,
+                                           EvidenceBinder evidenceBinder) throws Exception {
+        String prompt = """
+                你是 Video Agent 的 Executor。按照 Plan 分析 EvidenceCatalog，生成简明、原子化、证据严丝合缝的学习笔记结构化草稿。
+                严格遵守以下规则：
+                1. 最终产物必须完整覆盖用户目标和 Plan 的每一项任务，按知识主题成体系排列且逻辑衔接自然，不得使用 EvidenceCatalog 之外的事实或常识补充。
+                2. 先为每项任务找到能独立说明核心概念的原文，再只看选中的证据写该概念。优先选 4 到 5 个有代表性的概念，最多 7 个。所有字段非空，各概念的 claim 不得重复：
+                   - topic：简明知识点主题（不超过 18 字，不要写时间戳）；
+                   - claim：一句简明的核心结论（尽量不超过 45 字，一个结论只讲一个事实），严格只陈述 EvidenceCatalog 原文直接讲明的事实，保留原文限定词（如“有时”“可能”）和实际出现的中英文术语，严禁添加未直接陈述的分类定义或常识拔高；
+                   - question：紧扣该单一 claim 的简明自测提问（只写问题本身，不要写答案或时间戳；服务端会自动将 claim 作为答案并附上精确 [mm:ss] 时间戳）；
+                   - pitfall：与本概念 claim 同一知识点的常见误解及原文正误对照（一句话，不得引入本概念未绑定片段的内容，不要写时间戳）；
+                   - evidenceIds：先选一条语义完整的 ASR 目录项，只有讲解跨段才加相邻证据（上限 5 条）。每条证据都要直接支撑答案或易错点，逐项核对 ID 对应的原文。不得引用仅作过渡的语句、台标、乱码或字幕碎片。
+                3. suggestions 填写 1 到 2 条紧扣已绑定证据的复习建议，不得引入未绑定证据的新结论或新案例。
+                4. 如果存在 PreviousCritique 反馈，逐项补齐缺失的核心机理片段 ID、剔除无关的开头过渡句 ID 或水印 OCR ID，并确保 Plan 的每项任务都有对应 concept 完整覆盖。
+                5. 不得擅自增加行业、例题、题型、数量或类别要求。
+
+                只返回 JSON：
+                {
+                  "title": "学习笔记标题",
+                  "concepts": [
+                    {
+                      "topic": "单一知识点主题",
+                      "claim": "完全由下方 evidenceIds 原文直接支撑的一句核心结论",
+                      "question": "紧扣该结论的自测提问？",
+                      "pitfall": "完全由下方同一组 evidenceIds 原文直接支撑的一句易错点",
+                      "evidenceIds": [2]
+                    }
+                  ],
+                  "suggestions": ["紧扣已核验内容的复习建议"]
+                }
+
+                Plan:
+                """ + objectMapper.writeValueAsString(plan) + """
+
+                PreviousCritique:
+                """ + objectMapper.writeValueAsString(previousCritique) + """
+
+                UserGoal:
+                """ + context.userGoal() + """
+
+                EvidenceCatalog:
+                """ + evidenceBinder.toJson(objectMapper)
+                + modeSuffix("本次分析模式的额外产物要求：", modeInstruction);
+        return structuredChat("EXECUTOR", prompt, LearningDraft.class,
+                draft -> restoreBoundedLearningDraft(draft, evidenceBinder));
+    }
+
+    private AnalysisResult restoreBoundedLearningDraft(LearningDraft draft, EvidenceBinder binder) {
+        if (draft != null && draft.concepts() != null) {
+            if (draft.concepts().size() > MAX_LEARNING_CONCEPTS) {
+                throw new IllegalArgumentException(
+                        "学习笔记核心概念数量不得超过 " + MAX_LEARNING_CONCEPTS + " 个，请精选 4 到 5 个核心概念");
+            }
+            for (LearningDraft.Concept concept : draft.concepts()) {
+                if (concept == null || concept.evidenceIds() == null) continue;
+                LinkedHashSet<Integer> uniqueConceptIds = new LinkedHashSet<>(concept.evidenceIds());
+                if (uniqueConceptIds.size() > MAX_LEARNING_CONCEPT_EVIDENCE_IDS) {
+                    throw new IllegalArgumentException(
+                            "单个概念绑定的去重证据 ID 不得超过 " + MAX_LEARNING_CONCEPT_EVIDENCE_IDS + " 个，请保持结论单一原子化");
+                }
+            }
+        }
+        if (draft == null) throw new IllegalArgumentException("学习笔记不能为空");
+        return draft.restore(binder);
+    }
+
     /** 兼容旧调用方：无模式指令时使用通用校验要求。 */
     public AgentState.CriticResult critique(VideoContext context,
                                             AgentState.AgentPlan plan,
@@ -265,13 +343,15 @@ public class VideoAgentModel {
             String prompt = """
                     你是 Video Agent 的 Critic，只负责检查，不负责改写产物。
                     逐项检查并验收：
-                    1. 是否完整覆盖用户目标和 Planner 的全部任务；
+                    1. 是否完整覆盖用户目标和 Planner 的全部任务（逐条核对，用户明确指定的内容不得遗漏）；
                     2. conclusions 中的每条结论是否都有 evidence.claim 的明确绑定；
-                    3. 每条证据的 timestampMs 是否等于目录项 startMs，source 和 content 是否与同一目录项完全一致；
-                    4. 证据原文的语义是否真正支持绑定的结论，结论有无超出证据；
-                    5. title、conclusions、evidence、suggestions 及模式明确要求的 sections 是否完整。
+                    3. 每条证据的 timestampMs 是否等于目录项 startMs，source 和 content 是否与同一目录项完全一致（同一时间戳可同时存在 ASR 和 OCR 两条互补证据记录；sections 中标注的 [mm:ss] 与对应目录项的 time 一致即视为精确标注时间戳）；
+                    4. 证据原文的语义是否真正支持绑定的结论：同一 claim 绑定多条互补证据时，按该 claim 绑定的全部证据联合语义核验是否完整支持结论且无无关水印噪声，结论有无超出所绑定证据；
+                    5. title、conclusions、evidence、suggestions 及模式明确要求的 sections 是否完整（易错点、自测题与大纲承载在对应 sections 中并复用该概念的已核验证据时间戳，无需在 conclusions 中重复列为独立条目，自测题采用问答形式即可）。
                     只按用户目标、Plan 和明确给出的模式要求验收；不得新增未约定的行业、例题、题型、数量、类别、固定措辞或格式要求。
+                    长视频检索目录仅包含部分相关片段，大纲页提及但目录未展开或讲者明确略过的内容不视为遗漏或跳步；只要已提炼概念在 Plan 范围内成体系且逻辑衔接自然即可。
                     不得放宽原文、时间、来源、语义支持或覆盖要求，只有全部满足时 passed 才能为 true。
+                    当 passed 为 true 时，feedback、missingRequirements、unsupportedClaims、requiredTimestamps 必须全部返回空数组 []，不得填写肯定性评语或可选建议。
                     feedback 只填写能够基于当前 EvidenceCatalog 直接重写的修改动作，便于 Executor 逐项纠错。
                     missingRequirements 填写未覆盖的用户目标或 Planner 任务。
                     unsupportedClaims 填写当前 EvidenceCatalog 无法支持、需要重新检索证据的结论。
@@ -325,6 +405,14 @@ public class VideoAgentModel {
                 + "不得擅自增加行业、例题、题型、数量或类别要求。";
     }
 
+    private boolean usesLearningDraft(String modeInstruction) {
+        return modeInstruction != null
+                && modeInstruction.contains("key=outline")
+                && modeInstruction.contains("key=keypoints")
+                && modeInstruction.contains("key=quiz")
+                && modeInstruction.contains("key=pitfalls");
+    }
+
     private boolean isLearningMode(String modeInstruction) {
         return modeInstruction.contains("学习") || modeInstruction.contains("key=quiz");
     }
@@ -355,9 +443,12 @@ public class VideoAgentModel {
             return validate.apply(parseJson(response, type));
         } catch (Exception e) {
             telemetry.incrementCurrent("structuredOutputRetries", 1);
-            String correction = "\n请严格返回合法 JSON，不要添加解释或代码块。";
+            String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            String correction = "\n上次输出未通过校验（" + reason + "）。请严格返回合法 JSON，不要添加解释或代码块。";
             if (type == EvidenceBinder.Draft.class) {
                 correction += "请核对 conclusions 非空，每条结论逐字绑定 claim 和有效的整数 evidenceIds。";
+            } else if (type == LearningDraft.class) {
+                correction += "请核对 concepts 数量为 4 到 5 个（不超过 7 个）、每个 concept 绑定的去重整数 evidenceIds 不超过 5 个，所有字段非空且 claim 不重复。";
             }
             return validate.apply(parseJson(gateway.chat(stage, prompt + correction), type));
         }

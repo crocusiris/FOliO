@@ -9,10 +9,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 final class EvidenceBinder {
+
+    private static final Pattern NON_CONTENT = Pattern.compile("[\\p{P}\\p{S}\\s]+");
 
     private final List<Entry> entries;
     private final Map<Integer, Entry> entriesById;
@@ -32,16 +36,31 @@ final class EvidenceBinder {
         if (segments == null) return new EvidenceBinder(entries);
         int nextId = 1;
         for (VideoContext.VideoSegment segment : segments) {
-            if (!segment.transcript().isBlank()) {
-                entries.add(new Entry(nextId++, segment.startMs(), segment.endMs(), "ASR", segment.transcript()));
+            if (segment == null || segment.endMs() <= segment.startMs()) continue;
+            String time = "[" + formatTime(segment.startMs()) + "]";
+            if (hasVerifiableText(segment.transcript())) {
+                entries.add(new Entry(
+                        nextId++, segment.startMs(), segment.endMs(), time, "ASR", segment.transcript().trim()));
             }
-            for (String text : segment.ocrTexts()) {
-                if (text != null && !text.isBlank()) {
-                    entries.add(new Entry(nextId++, segment.startMs(), segment.endMs(), "OCR", text.trim()));
+            if (segment.ocrTexts() != null) {
+                for (String text : segment.ocrTexts()) {
+                    if (hasVerifiableText(text)) {
+                        entries.add(new Entry(
+                                nextId++, segment.startMs(), segment.endMs(), time, "OCR", text.trim()));
+                    }
                 }
             }
         }
         return new EvidenceBinder(entries);
+    }
+
+    static boolean hasVerifiableText(String value) {
+        return value != null && !NON_CONTENT.matcher(value).replaceAll("").isEmpty();
+    }
+
+    static String formatTime(long timestampMs) {
+        long seconds = Math.max(0L, timestampMs) / 1000;
+        return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
     }
 
     List<Entry> entries() {
@@ -89,7 +108,7 @@ final class EvidenceBinder {
                 draft.title(), conclusions, evidence, draft.suggestions(), draft.sections());
     }
 
-    record Entry(int id, long startMs, long endMs, String source, String content) { }
+    record Entry(int id, long startMs, long endMs, String time, String source, String content) { }
 
     record Draft(
             String title,

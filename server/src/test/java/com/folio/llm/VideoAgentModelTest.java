@@ -34,6 +34,9 @@ class VideoAgentModelTest {
             false, List.of(), List.of(), List.of(), List.of());
     private static final String LEARNING_INSTRUCTION =
             "学习模式：key=outline 知识点大纲、key=quiz 自测题(每题附答案)、key=pitfalls 易错点。";
+    private static final String FULL_LEARNING_INSTRUCTION =
+            "在结论之外,额外产出以下产物段落:key=outline 知识点大纲、key=keypoints 重点难点、"
+                    + "key=quiz 自测题(每题附答案)、key=pitfalls 易错点。";
 
     @Mock
     private LlmGateway gateway;
@@ -174,6 +177,52 @@ class VideoAgentModelTest {
         assertTrue(criticPrompt.getValue().contains("不得新增未约定的行业、例题、题型、数量"));
         assertFalse(plannerPrompt.getValue().contains("s3://internal/course.mp4"));
         assertFalse(criticPrompt.getValue().contains("https://internal.example/frame.jpg"));
+    }
+
+    @Test
+    void executeUsesLearningDraftForFullLearningModeAndRetriesInvalidConceptsOnce() {
+        String validLearningDraft = """
+                {
+                  "title": "机器人学习核心笔记",
+                  "concepts": [
+                    {
+                      "topic": "梯度下降优化",
+                      "claim": "梯度下降通过迭代更新参数来最小化损失函数。",
+                      "evidenceIds": [1, 2],
+                      "question": "梯度下降如何最小化损失函数？",
+                      "pitfall": "误把梯度下降当成无需迭代的闭式求解。"
+                    }
+                  ],
+                  "suggestions": ["结合损失曲线核对每一步参数更新"]
+                }
+                """;
+        when(gateway.chat(eq("EXECUTOR"), anyString()))
+                .thenReturn("""
+                        {
+                          "title": "过多证据绑定",
+                          "concepts": [
+                            {
+                              "topic": "复合概念",
+                              "claim": "过长复合结论",
+                              "evidenceIds": [1, 2, 3, 4, 5, 6, 7],
+                              "question": "问题？",
+                              "pitfall": "易错点"
+                            }
+                          ],
+                          "suggestions": ["复习"]
+                        }
+                        """, validLearningDraft);
+
+        AnalysisResult result = model.execute(context(), PLAN, NO_CRITIQUE, FULL_LEARNING_INSTRUCTION);
+
+        assertEquals(List.of("梯度下降通过迭代更新参数来最小化损失函数。"), result.conclusions());
+        assertEquals(2, result.evidence().size());
+        assertEquals(List.of("outline", "keypoints", "quiz", "pitfalls"),
+                result.sections().stream().map(AnalysisResult.Section::key).toList());
+        assertEquals(List.of("问：梯度下降如何最小化损失函数？ 答：梯度下降通过迭代更新参数来最小化损失函数。 [02:00]"),
+                result.sections().get(2).items());
+        verify(gateway, times(2)).chat(eq("EXECUTOR"), anyString());
+        verify(telemetry).incrementCurrent("structuredOutputRetries", 1);
     }
 
     private static VideoContext context() {
