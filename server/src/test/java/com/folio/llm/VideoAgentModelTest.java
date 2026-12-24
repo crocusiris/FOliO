@@ -161,10 +161,12 @@ class VideoAgentModelTest {
         when(gateway.chat(eq("CRITIC"), anyString()))
                 .thenReturn("{\"passed\":true,\"feedback\":[],\"missingRequirements\":[],"
                         + "\"unsupportedClaims\":[],\"requiredTimestamps\":[]}");
-        when(gateway.chat(eq("EXECUTOR"), anyString())).thenReturn(validDraft("[1]"));
 
         model.plan(context(), LEARNING_INSTRUCTION);
-        AnalysisResult result = model.execute(context(), PLAN, NO_CRITIQUE);
+        String claim = "梯度下降通过迭代更新参数来最小化损失函数。";
+        AnalysisResult result = new AnalysisResult("学习笔记", List.of(claim), List.of(
+                new AnalysisResult.Evidence(120_000, "ASR", claim, claim)), List.of("复习"),
+                studySections(claim, "02:00", 1));
         model.critique(context(), PLAN, result, LEARNING_INSTRUCTION);
 
         ArgumentCaptor<String> plannerPrompt = ArgumentCaptor.forClass(String.class);
@@ -172,8 +174,8 @@ class VideoAgentModelTest {
         verify(gateway).chat(eq("PLANNER"), plannerPrompt.capture());
         verify(gateway).chat(eq("CRITIC"), criticPrompt.capture());
         assertTrue(plannerPrompt.getValue().contains("不得自行增加行业、例题、题型、数量、类别或格式要求"));
-        assertTrue(criticPrompt.getValue().contains("语义与产物质量检查"));
-        assertTrue(criticPrompt.getValue().contains("timestampMs、source、content 与原始时间轴完全一致"));
+        assertTrue(criticPrompt.getValue().contains("语义与教学一致性检查"));
+        assertTrue(criticPrompt.getValue().contains("逐字摘自"));
         assertTrue(criticPrompt.getValue().contains("不得要求补充额外例题、题型或格式"));
         assertFalse(plannerPrompt.getValue().contains("s3://internal/course.mp4"));
         assertFalse(criticPrompt.getValue().contains("https://internal.example/frame.jpg"));
@@ -291,7 +293,8 @@ class VideoAgentModelTest {
         assertTrue(verdict.requiredTimestamps().isEmpty());
         ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
         verify(gateway).chat(eq("CRITIC"), prompt.capture());
-        assertTrue(prompt.getValue().contains("逐字摘出"));
+        assertTrue(prompt.getValue().contains("逐字摘自"));
+        assertTrue(prompt.getValue().contains("同音错字"));
         assertTrue(prompt.getValue().contains("不要求覆盖全片"));
         assertTrue(prompt.getValue().contains("本模式提炼核心知识点即可"));
         assertTrue(prompt.getValue().contains("UserGoal:"));
@@ -344,6 +347,82 @@ class VideoAgentModelTest {
         assertFalse(verdict.passed());
         assertEquals(List.of(120000L), verdict.requiredTimestamps());
         org.mockito.Mockito.verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void studyNotesCritiqueRejectsNonVerbatimClaimBeforeCallingModel() {
+        String content = "梯度下降通过迭代更新参数来最小化损失函数。";
+        String forgedClaim = "梯度上升用于放大损失函数";
+        var draft = new AnalysisResult("标题", List.of(forgedClaim), List.of(
+                new AnalysisResult.Evidence(120000, "ASR", content, forgedClaim)),
+                List.of("复习"), studySections(forgedClaim, "02:00", 1));
+
+        var verdict = model.critique(context(), PLAN, draft, FULL_LEARNING_INSTRUCTION);
+
+        assertFalse(verdict.passed());
+        assertTrue(verdict.unsupportedClaims().contains(forgedClaim));
+        assertEquals(List.of(), verdict.requiredTimestamps());
+        org.mockito.Mockito.verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void studyNotesCritiqueRejectsSectionCountOrTimestampMismatchBeforeCallingModel() {
+        String claim = "梯度下降通过迭代更新参数来最小化损失函数。";
+        var badCount = new AnalysisResult("标题", List.of(claim), List.of(
+                new AnalysisResult.Evidence(120000, "ASR", claim, claim)),
+                List.of("复习"), studySections(claim, "02:00", 2));
+        var badTime = new AnalysisResult("标题", List.of(claim), List.of(
+                new AnalysisResult.Evidence(120000, "ASR", claim, claim)),
+                List.of("复习"), studySections(claim, "05:00", 1));
+
+        var countVerdict = model.critique(context(), PLAN, badCount, FULL_LEARNING_INSTRUCTION);
+        var timeVerdict = model.critique(context(), PLAN, badTime, FULL_LEARNING_INSTRUCTION);
+
+        assertFalse(countVerdict.passed());
+        assertFalse(timeVerdict.passed());
+        assertEquals(List.of(), countVerdict.requiredTimestamps());
+        assertEquals(List.of(), timeVerdict.requiredTimestamps());
+        org.mockito.Mockito.verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void studyNotesCritiquePassesHomophoneDraftWithCleanModelPass() {
+        when(gateway.chat(eq("CRITIC"), anyString())).thenReturn(
+                "{\"passed\":true,\"feedback\":[],\"missingRequirements\":[],"
+                        + "\"unsupportedClaims\":[],\"requiredTimestamps\":[]}");
+        String content = "机和监督学习的一个关键区别在于环境可能是随机的，打个比方就像训练小狗。";
+        String claim = content;
+        var context = new VideoContext("s3://internal/course.mp4", "提炼核心知识", List.of(
+                new VideoContext.VideoSegment(120000, 150000, content, List.of(), List.of())));
+        var draft = new AnalysisResult("强化学习笔记", List.of(claim), List.of(
+                new AnalysisResult.Evidence(120000, "ASR", content, claim)),
+                List.of("复习强化学习与监督学习的区别"), studySections(claim, "02:00", 1));
+
+        var verdict = model.critique(context, PLAN, draft, FULL_LEARNING_INSTRUCTION);
+
+        assertTrue(verdict.passed());
+        ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+        verify(gateway).chat(eq("CRITIC"), prompt.capture());
+        assertTrue(prompt.getValue().contains("同音错字"));
+        assertTrue(prompt.getValue().contains("逐字摘自"));
+    }
+
+    private static List<AnalysisResult.Section> studySections(String claim, String time, int itemCount) {
+        List<String> outline = new java.util.ArrayList<>();
+        List<String> keypoints = new java.util.ArrayList<>();
+        List<String> quiz = new java.util.ArrayList<>();
+        List<String> pitfalls = new java.util.ArrayList<>();
+        for (int i = 0; i < itemCount; i++) {
+            outline.add("梯度下降主题 [" + time + "]");
+            keypoints.add(claim + " [" + time + "]");
+            quiz.add("问：如何最小化损失？ 答：" + claim + " [" + time + "]");
+            pitfalls.add("误读：“无需迭代”　纠正：" + claim + " [" + time + "]");
+        }
+        return List.of(
+                new AnalysisResult.Section("outline", "大纲", outline),
+                new AnalysisResult.Section("keypoints", "重点", keypoints),
+                new AnalysisResult.Section("quiz", "自测", quiz),
+                new AnalysisResult.Section("pitfalls", "易错", pitfalls));
     }
 
     private static VideoContext context() {

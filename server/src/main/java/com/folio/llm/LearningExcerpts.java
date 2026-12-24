@@ -21,6 +21,7 @@ final class LearningExcerpts {
             "所以", "但是", "但", "因此", "然后", "如果", "比如", "例如", "那么", "同时",
             "另外", "首先", "其次", "最后", "而且", "不过", "当然", "现在", "其实",
             "接下来", "前面", "后面", "这里", "也就是说", "换句话说");
+    private static final Pattern MULTI_SPACE = Pattern.compile("\\s{3,}");
     private static final Pattern TIMESTAMP_MARKER = Pattern.compile("\\s*\\[\\d+:\\d+\\]");
     private static final Pattern QUESTION_PREFIX = Pattern.compile("^(?:问[:：]|Q[:：])\\s*", Pattern.CASE_INSENSITIVE);
     private final EvidenceBinder binder;
@@ -29,15 +30,25 @@ final class LearningExcerpts {
     LearningExcerpts(EvidenceBinder binder) {
         this.binder = binder;
         List<Sentence> rawSentences = new ArrayList<>();
+        List<Sentence> candidatesForComplete = new ArrayList<>();
         for (var entry : binder.entries()) {
+            List<String> parts = new ArrayList<>();
             for (String raw : BREAK.split(entry.content())) {
                 String text = raw.strip();
-                if (!EvidenceBinder.hasVerifiableText(text)) continue;
+                if (EvidenceBinder.hasVerifiableText(text)) parts.add(text);
+            }
+            for (String text : parts) {
                 rawSentences.add(new Sentence(rawSentences.size() + 1, entry.id(), entry.time(), entry.source(), text));
             }
+            int from = "ASR".equals(entry.source()) && parts.size() >= 2 ? 1 : 0;
+            for (String text : parts.subList(from, parts.size())) {
+                candidatesForComplete.add(new Sentence(0, entry.id(), entry.time(), entry.source(), text));
+            }
         }
-        var complete = rawSentences.stream()
+        var complete = candidatesForComplete.stream()
+                .filter(s -> EvidenceBinder.hasVerifiableText(s.text()))
                 .filter(s -> s.text().length() >= 14 && s.text().length() <= 90)
+                .filter(s -> !MULTI_SPACE.matcher(s.text()).find())
                 .filter(s -> !FRAGMENT.matcher(s.text()).find())
                 .filter(s -> s.text().endsWith("。") || s.text().endsWith("."))
                 .filter(s -> {

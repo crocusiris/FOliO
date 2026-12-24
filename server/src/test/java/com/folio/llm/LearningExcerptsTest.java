@@ -76,6 +76,35 @@ class LearningExcerptsTest {
                 new LearningExcerpts.Selection("课", choices, List.of()), picked));
     }
 
+    @Test
+    void skipsFirstAsrClauseKeepsSingleAsrClauseAndFiltersOcrColumnNoise() {
+        List<VideoContext.VideoSegment> segments = new ArrayList<>();
+        segments.add(new VideoContext.VideoSegment(0, 15000,
+                "机和监督学习的一个关键区别在于环境可能是随机的。强化学习通过与环境交互获得奖励来更新策略。",
+                List.of(), List.of()));
+        segments.add(new VideoContext.VideoSegment(15000, 30000,
+                "梯度下降通过迭代更新参数来最小化损失函数。", List.of(), List.of()));
+        for (int i = 0; i < 9; i++) {
+            segments.add(new VideoContext.VideoSegment(30000 + i * 15000, 45000 + i * 15000,
+                    "第" + i + "种优化算法能够稳定降低模型训练目标函数值。", List.of(), List.of()));
+        }
+        segments.add(new VideoContext.VideoSegment(200000, 215000, "占位转写内容不足长度。",
+                List.of("第一栏标题   第二栏排版拼接噪声内容。"), List.of()));
+
+        var excerpts = new LearningExcerpts(EvidenceBinder.fromSegments(segments));
+        List<LearningExcerpts.Sentence> sentences = excerpts.sentences();
+        List<String> texts = sentences.stream().map(LearningExcerpts.Sentence::text).toList();
+
+        assertTrue(sentences.size() >= 10);
+        assertFalse(texts.contains("机和监督学习的一个关键区别在于环境可能是随机的。"));
+        assertTrue(texts.contains("强化学习通过与环境交互获得奖励来更新策略。"));
+        assertTrue(texts.contains("梯度下降通过迭代更新参数来最小化损失函数。"));
+        assertTrue(texts.stream().noneMatch(t -> t.contains("第一栏标题")));
+        for (int i = 0; i < sentences.size(); i++) {
+            assertEquals(i + 1, sentences.get(i).sentenceId());
+        }
+    }
+
     private static Set<String> timestampsIn(String text) {
         var matcher = Pattern.compile("\\[(\\d+):(\\d\\d)\\]").matcher(text);
         Set<String> found = new HashSet<>();

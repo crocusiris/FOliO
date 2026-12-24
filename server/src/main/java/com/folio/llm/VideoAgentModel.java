@@ -10,8 +10,12 @@ import com.folio.dto.VideoRetrievalIntent;
 import com.folio.service.AgentTelemetry;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * Video Agent 各角色的模型能力：Planner、检索规划、意图路由、片段摘要、Executor、Critic。
@@ -265,6 +269,8 @@ public class VideoAgentModel {
                 必须剔除：首尾残缺或首词悬空（如以孤立名词加逗号开头）的句子、明显同音错字导致词义不通的句子（例如把专业词识别成同音怪词）、
                 代词“它/这/他”指代不明必须依赖上一句才能懂的句子、问句、页眉水印，以及只在目录/大纲页提到名字而没有展开讲解的条目。
                 优先选择主语明确、包含定义/原理/因果关系的完整陈述句，覆盖课程主要阶段和用户目标，避免重复列举特例。
+                输入窗口若仍有首句残缺或明显同音错字导致语义不清的原句，坚决不选。
+                若 PreviousCritique 非空且批评了某些具体原句（如错字难懂、不是核心原理），本轮必须避开这些被点名的原句，改选其他干净完整的原句；不要因为反馈要求覆盖更多主题而超出核心选材范围。
                 如果可用的原句不足 8 个，按实际数量选择，禁止凑数。只输出 JSON：{"sentenceIds":[1,2,3]}。
 
                 UserGoal:
@@ -369,26 +375,85 @@ public class VideoAgentModel {
                         List.of(e.claim()), List.of(e.timestampMs()));
             }
         }
+
+        List<String> conclusions = result.conclusions() == null ? List.of() : result.conclusions();
+        List<AnalysisResult.Evidence> evidence = result.evidence() == null ? List.of() : result.evidence();
+        List<String> unquoted = new ArrayList<>();
+        if (conclusions.isEmpty()) {
+            return new AgentState.CriticResult(false, List.of("结论列表为空"), List.of(), List.of(), List.of());
+        }
+        for (String claim : conclusions) {
+            boolean quoted = claim != null && evidence.stream().anyMatch(e -> e != null
+                    && claim.equals(e.claim()) && e.content() != null && e.content().contains(claim));
+            if (!quoted) unquoted.add(String.valueOf(claim));
+        }
+        if (!unquoted.isEmpty()) {
+            return new AgentState.CriticResult(false,
+                    List.of("以下结论未逐字包含于绑定证据原文：" + String.join("；", unquoted)),
+                    List.of(), unquoted, List.of());
+        }
+
+        List<AnalysisResult.Section> sections = result.sections() == null ? List.of() : result.sections();
+        List<AnalysisResult.Section> orderedSections = new ArrayList<>();
+        List<String> badSections = new ArrayList<>();
+        for (String key : List.of("outline", "keypoints", "quiz", "pitfalls")) {
+            AnalysisResult.Section section = sections.stream()
+                    .filter(s -> s != null && key.equals(s.key()))
+                    .findFirst().orElse(null);
+            orderedSections.add(section);
+            if (section == null || section.items() == null || section.items().size() != conclusions.size()) {
+                badSections.add(key);
+            }
+        }
+        if (!badSections.isEmpty()) {
+            return new AgentState.CriticResult(false,
+                    List.of("栏目缺失或条数与结论不一致：" + String.join("、", badSections)),
+                    List.of(), List.of(), List.of());
+        }
+
+        Pattern timePattern = Pattern.compile("\\[(\\d{1,4}:\\d{2})\\]");
+        for (int i = 0; i < conclusions.size(); i++) {
+            String claim = conclusions.get(i);
+            Set<String> expected = new HashSet<>();
+            for (var e : evidence) {
+                if (e != null && claim.equals(e.claim())) expected.add(EvidenceBinder.formatTime(e.timestampMs()));
+            }
+            Set<String> actual = new HashSet<>();
+            for (var section : orderedSections) {
+                String item = section.items().get(i);
+                if (item == null) continue;
+                var matcher = timePattern.matcher(item);
+                while (matcher.find()) actual.add(matcher.group(1));
+            }
+            if (actual.isEmpty() || !actual.equals(expected)) {
+                return new AgentState.CriticResult(false,
+                        List.of("第 " + (i + 1) + " 项时间戳与证据不一致：栏目时间 " + actual + "，证据时间 " + expected),
+                        List.of(), List.of(), List.of());
+            }
+        }
+
         String prompt = """
-                你是独立复核学习笔记的 Critic，只做语义与产物质量检查，只负责检查不负责改写。
-                结构约定：conclusions 中每条结论是服务端从被引识别窗口中逐字摘出的完整原句；keypoints 复用该原句，
-                quiz 的“答”复用该原句，pitfalls 的“纠正”复用该原句，pitfalls 的“误读”是需要被原句否定的错误说法。
-                EvidenceCatalog 给出的是这些原句所在的完整原始识别窗口文本（ASR 或 OCR），一个窗口可能包含多句话，结论只对应其中一句，不需要覆盖同窗口其他句子。
-                服务端已逐字核对每条 evidence 的 timestampMs、source、content 与原始时间轴完全一致（不要复述确认这些信息，也不要把字节比对过程写进数组）。
+                你是独立复核学习笔记的 Critic，只负责语义与教学一致性检查，不负责改写。
+                已完成的确定性核验（服务端已100%验证，不要重复检查、不要写进任何数组）：
+                每条 evidence 与原始时间轴逐字一致；每条 conclusions 逐字摘自其绑定 evidence.content；
+                四个栏目齐全、条数与结论一致、每条 [mm:ss] 与证据时间一致（EvidenceCatalog 中的 time 字段就是该窗口的 [mm:ss]）。
 
-                硬性检查项（仅限以下 4 项）：
-                1. 每条 conclusions 是否逐字包含在对应 evidence.content 中（claim 相同者对应），且该原句本身语义完整可读（若原句本身因 ASR 错字导致核心意思读不懂，把该结论写入 unsupportedClaims 并说明哪个词读不懂）。逐字摘自证据的原句，不得判为“改写、截断上下文、扩大范围或添加新事实”。
-                2. 同下标的 outline 主题是否贴合该原句内容；quiz 的问题是否能由该原句直接回答（答案就是原句）；pitfalls 的“误读”是否确实与该原句相悖、且“纠正”与原句一致。
-                3. outline、keypoints、quiz、pitfalls 四个栏目均非空且条数与结论一致，每项末尾或其中的 [mm:ss] 时间戳与该结论证据的 timestampMs 换算一致（mm = timestampMs/1000/60，ss = (timestampMs/1000)%60）。
-                4. 标题非空，suggestions 是围绕已选知识点的复习建议，未把证据之外的新事实当作结论断言。
+                背景说明：EvidenceCatalog.content 是 15 秒语音识别（ASR）或画面文字（OCR）窗口原文，含正常同音错字和口语噪声。
+                conclusions 是逐字摘录的原句，keypoints、quiz 的“答”和 pitfalls 的“纠正”都复用该原句，pitfalls 的“误读”是待纠正的错误说法。
+                请结合该条 evidence.content 上下文理解原句含义；不要把 ASR 同音错字当成模型编造、改写、截断上下文或扩大范围，
+                也不要因主题/问题/误读使用了规范术语而原句是错字写法就判不一致。
 
-                验收边界：本任务是“提炼核心知识点”的精选摘要，不要求 3~5 个知识点覆盖全片所有主题或满足某种“体系化/层次分明”的主观结构；
-                不要求“重点难点”换措辞与结论区分开（按设计重点难点就是复用已核验原句）；不得把大纲页提到但未展开的主题当作遗漏；不得要求补充额外例题、题型或格式。
+                仅检查以下 3 项：
+                1. 结合上下文，该原句是否表达了一个可理解的明确知识点（不是纯寒暄报幕、目录过渡、无法理解的乱码或没有完整命题的残句）。确实无法理解或不构成知识点的结论才写入 unsupportedClaims 并说明原因。
+                2. 同下标（指四个栏目各自 items 数组中的相同下标，栏目顺序为 outline、keypoints、quiz、pitfalls）的 outline 主题是否准确概括该原句核心内容；quiz 的问题是否在问该原句陈述的事实、且答案（原句）能回答它；pitfalls 的“误读”是否确实与该原句意思相反、且“纠正”与原句一致（服务端已保证“纠正”复用原句）。
+                3. suggestions 是否围绕已选知识点给出复习建议，未把证据之外的新事实当作课程结论断言。
+
+                验收边界：这是精选核心知识点摘要，不要求覆盖全片所有主题或特定“体系化”结构；不要求“重点难点”换措辞；
+                不把大纲页提到但未展开的主题当遗漏；不得要求补充额外例题、题型或格式；用户目标、Plan 和明确模式要求之外的指标不要新增。
                 输出纪律：passed=true 时 feedback、missingRequirements、unsupportedClaims、requiredTimestamps 四个数组必须全部为 []，
-                严禁把“确认无误”“无跳步”等肯定性评语或可选润色建议写入数组。passed=false 时只写真实违反上述硬性项的具体问题（引用原句与具体差异），
-                feedback 给出可直接修改的动作；只有确实缺少原句证据时才填 requiredTimestamps。只返回规定 JSON 字段。
-                返回 JSON，字段为 passed (boolean), feedback (string[]), missingRequirements (string[]),
-                unsupportedClaims (string[]), requiredTimestamps (long[], 毫秒)。
+                严禁写入确认无误的评语或可选润色建议。passed=false 时只在 feedback 写具体可执行的修改动作；
+                unsupportedClaims 只放确实违反第 1/2 项的结论；requiredTimestamps 通常返回 []（证据已在目录中，错字或选材不佳应通过反馈重选其他原句，而非重载同一时间戳）。
+                只返回 JSON，字段为 passed (boolean)、feedback、missingRequirements、unsupportedClaims (string[])、requiredTimestamps (long[]，毫秒)。
                 """ + modeSuffix("模式要求", modeInstruction)
                 + "\nUserGoal:\n" + context.userGoal()
                 + "\nPlan:\n" + objectMapper.writeValueAsString(plan)
