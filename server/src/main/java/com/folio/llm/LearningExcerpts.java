@@ -1,8 +1,11 @@
 package com.folio.llm;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.folio.dto.AnalysisResult;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Each study answer must reference one sentence from an immutable source segment. */
@@ -11,8 +14,15 @@ final class LearningExcerpts {
     // A timed ASR window often starts mid-sentence. Favor self-contained statements
     // when the recording has enough material, without discarding a short clip or OCR-only lesson.
     private static final Pattern FRAGMENT = Pattern.compile(
-            "^(?:的|了|着|而|嗯|哦|啊|那么|比如|举个|也就是|所以|它|他|她|这[个种些就里]|我[们要]|你[看们])"
+            "^(?:的|了|着|而|嗯|哦|啊|那么(?![，,])|比如|举个|也就是|所以(?![，,])|它|他|她|这[个种些就里]|我[们要]|你[看们])"
             + "|(?:在于|就是|比如|例如|以及|包括|还有|从这些|等等)[。！？.!?]?$");
+    private static final Pattern DANGLING_LEAD = Pattern.compile("^([^\\p{P}\\p{S}\\s]{1,4})[，,]");
+    private static final Set<String> ALLOWED_LEAD_PREFIXES = Set.of(
+            "所以", "但是", "但", "因此", "然后", "如果", "比如", "例如", "那么", "同时",
+            "另外", "首先", "其次", "最后", "而且", "不过", "当然", "现在", "其实",
+            "接下来", "前面", "后面", "这里", "也就是说", "换句话说");
+    private static final Pattern TIMESTAMP_MARKER = Pattern.compile("\\s*\\[\\d+:\\d+\\]");
+    private static final Pattern QUESTION_PREFIX = Pattern.compile("^(?:问[:：]|Q[:：])\\s*", Pattern.CASE_INSENSITIVE);
     private final EvidenceBinder binder;
     private final List<Sentence> sentences;
 
@@ -30,6 +40,10 @@ final class LearningExcerpts {
                 .filter(s -> s.text().length() >= 14 && s.text().length() <= 90)
                 .filter(s -> !FRAGMENT.matcher(s.text()).find())
                 .filter(s -> s.text().endsWith("。") || s.text().endsWith("."))
+                .filter(s -> {
+                    var matcher = DANGLING_LEAD.matcher(s.text());
+                    return !matcher.find() || ALLOWED_LEAD_PREFIXES.contains(matcher.group(1));
+                })
                 .toList();
         // Only the prompt ID changes. Keep the original segment identity for source lookup.
         var available = complete.size() >= 10 ? complete : rawSentences;
@@ -67,37 +81,51 @@ final class LearningExcerpts {
     }
 
     AnalysisResult restore(Selection selection, List<Sentence> candidates) {
+        int minConcepts = candidates == null ? 1 : Math.max(1, Math.min(3, candidates.size()));
+        if (candidates == null || candidates.isEmpty()) {
+            throw new IllegalArgumentException("候选原句不能为空");
+        }
         if (selection == null || selection.concepts() == null || selection.concepts().isEmpty()
-                || selection.concepts().size() < Math.min(3, candidates.size())
+                || selection.concepts().size() < minConcepts
                 || selection.concepts().size() > 5) {
             throw new IllegalArgumentException("学习笔记需要 3 至 5 个知识点，候选不足时按实际数量填写");
         }
         List<LearningDraft.Concept> concepts = new ArrayList<>();
-        var used = new java.util.HashSet<Integer>();
+        var usedSentences = new HashSet<Integer>();
+        var usedEntries = new HashSet<Integer>();
         for (Choice choice : selection.concepts()) {
             if (choice == null || choice.sentenceId() < 1 || choice.sentenceId() > sentences.size()) {
                 throw new IllegalArgumentException("引用的原句不存在");
             }
             Sentence source = sentences.get(choice.sentenceId() - 1);
             if (!candidates.contains(source)) throw new IllegalArgumentException("引用超出本轮候选原句");
-            if (choice.answer() == null || choice.answer().isBlank()) {
-                throw new IllegalArgumentException("学习笔记缺少自测答案");
-            }
-            if (!used.add(choice.sentenceId())) throw new IllegalArgumentException("同一原句不可重复使用");
-            if (choice.misreading() == null || choice.misreading().isBlank()) {
-                throw new IllegalArgumentException("学习笔记缺少易错点");
-            }
-            // Reuse the same supported statement in the correction, quiz and key points.
-            String correction = "误读：“" + choice.misreading().strip() + "”　纠正：" + choice.answer().strip();
-            concepts.add(new LearningDraft.Concept(choice.topic(), choice.answer(),
-                    List.of(source.entryId()), choice.question(), correction));
+            if (!usedSentences.add(choice.sentenceId())) throw new IllegalArgumentException("同一原句不可重复使用");
+            if (!usedEntries.add(source.entryId())) throw new IllegalArgumentException("同一证据窗口不可重复使用");
+            String topic = cleanField(choice.topic(), "知识点主题");
+            String question = cleanField(choice.question(), "自测问题");
+            question = QUESTION_PREFIX.matcher(question).replaceFirst("").strip();
+            if (question.isEmpty()) throw new IllegalArgumentException("自测问题不能为空");
+            String misreading = cleanField(choice.misreading(), "易错点");
+            String claim = source.text().strip();
+            // Reuse the verbatim source sentence in the correction, quiz and key points.
+            String correction = "误读：“" + misreading + "”　纠正：" + claim;
+            concepts.add(new LearningDraft.Concept(topic, claim,
+                    List.of(source.entryId()), question, correction));
         }
         return new LearningDraft(selection.title(), concepts, selection.suggestions()).restore(binder);
+    }
+
+    private static String cleanField(String value, String field) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(field + "不能为空");
+        String cleaned = TIMESTAMP_MARKER.matcher(value).replaceAll("").strip();
+        if (cleaned.isEmpty()) throw new IllegalArgumentException(field + "不能为空");
+        return cleaned;
     }
 
     record Sentence(int sentenceId, @com.fasterxml.jackson.annotation.JsonIgnore int entryId,
                     String time, String source, String text) { }
     record Shortlist(List<Integer> sentenceIds) { }
     record Selection(String title, List<Choice> concepts, List<String> suggestions) { }
-    record Choice(int sentenceId, String topic, String question, String answer, String misreading) { }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Choice(int sentenceId, String topic, String question, String misreading) { }
 }

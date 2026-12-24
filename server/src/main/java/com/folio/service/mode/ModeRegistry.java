@@ -28,11 +28,11 @@ public class ModeRegistry {
 
         // 学习模式:强化知识结构化
         register(new ModeProfile(AnalysisMode.LEARNING, "学习复习",
-                "按知识主题而非时间顺序拆解任务,覆盖核心概念、原理与易混点。",
+                "按知识主题提炼核心原理与易混点，聚焦用户要求的核心知识点，不把目录页罗列但未展开的主题列为必答项。",
                 "在结论之外,额外产出以下产物段落:"
                         + "key=outline 知识点大纲、key=keypoints 重点难点、"
                         + "key=quiz 自测题(每题附答案)、key=pitfalls 易错点。",
-                "额外检查:知识点是否成体系、讲解是否有跳步、自测题是否覆盖核心概念。",
+                "额外检查:大纲、重点、自测题与易错点是否各自对应所引原句且忠于原意；本模式提炼核心知识点即可，不要求覆盖全片所有主题，不要求特定体系结构。",
                 List.of("outline", "keypoints", "quiz", "pitfalls")));
 
         // 审查模式:强化 Critic 质疑

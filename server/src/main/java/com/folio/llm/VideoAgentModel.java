@@ -261,11 +261,11 @@ public class VideoAgentModel {
                                            EvidenceBinder evidenceBinder) throws Exception {
         LearningExcerpts excerpts = new LearningExcerpts(evidenceBinder);
         String selectPrompt = """
-                你负责选材。挑选 8 至 12 个独立完整的核心原理，逐条拷贝原句已有的 sentenceId，编号允许不连续，禁止按数组下标猜测。
-                优先选择完整、主语明确、术语清楚的陈述。剔除识别错误、首尾不全、代词所指不明、
-                依赖邻句补充、问句、页眉和水印。优先主语明确且有定义、原理或因果关系的原句，避免重复列举特例。覆盖用户明确指定的内容和课程主要阶段。
-                如果可用的原句不足八个，按实际数量选择，禁止凑数。
-                只输出 JSON，格式为 {"sentenceIds":[1,2,3]}。
+                你负责选材。挑选 8 至 12 个独立完整的核心原理原句，逐条返回原句已有的 sentenceId（编号来自输入 Sentences 的 sentenceId，编号允许不连续，禁止按数组下标猜测）。
+                必须剔除：首尾残缺或首词悬空（如以孤立名词加逗号开头）的句子、明显同音错字导致词义不通的句子（例如把专业词识别成同音怪词）、
+                代词“它/这/他”指代不明必须依赖上一句才能懂的句子、问句、页眉水印，以及只在目录/大纲页提到名字而没有展开讲解的条目。
+                优先选择主语明确、包含定义/原理/因果关系的完整陈述句，覆盖课程主要阶段和用户目标，避免重复列举特例。
+                如果可用的原句不足 8 个，按实际数量选择，禁止凑数。只输出 JSON：{"sentenceIds":[1,2,3]}。
 
                 UserGoal:
                 """ + context.userGoal() + "\nPreviousCritique:\n" + objectMapper.writeValueAsString(previousCritique)
@@ -274,14 +274,16 @@ public class VideoAgentModel {
                 LearningExcerpts.Shortlist.class, excerpts::shortlist);
         // Never give the writer the other segments or the rejected draft as an alternative source of facts.
         String prompt = """
-                你是课程笔记编辑。按目标从候选原句中精选 3 至 5 条具有内在联系的核心原理，按知识关系组织。选择主语和结论均清楚的句子，有缺字、错字、语病的不要选。
-                每个知识点只使用一个不同的 sentenceId。候选不足三条时按实际数量填写。只概括该句，绝对不能借用其他句子和背景知识。
-                按如下步骤填写：先选一句主语明确、无转写错误的陈述，仅保留它的一个主要事实作为 answer，
-                answer 必须是能独立阅读的完整陈述句，要包含明确主语、谓语和必要限定条件。不得只写名词短语。纠正口语停顿但不另作推断。再设计一道只问该事实的问题。
-                misreading 只填一句与 answer 直接相反的错误说法，尽量只改变一个限定词或否定词。禁止引入新术语、例子和额外条件。不要写前缀或解释，程序会用 answer 作为正确解释。
-                排除需要猜测主语或拼接多句才能作答的素材。复习建议只针对选中主题，不要扩展新知识。
-                各条目不能重复，无需填写时间。只输出以下 JSON 结构：
-                {"title":"主题","concepts":[{"sentenceId":1,"topic":"主题","question":"问题？","answer":"单一事实","misreading":"直接相反的错误陈述"}],
+                你是课程笔记编辑。不要输出 answer 或 conclusions：服务端会把你选中的 sentenceId 对应原句逐字复制为结论、重点和自测答案，也会把 misreading 包装成易错点。
+                你只输出 title、concepts（3 至 5 个，每项含 sentenceId、topic、question、misreading）和 suggestions。
+                选句要求：只能从给定候选 Sentences 的 sentenceId 中选 3 至 5 个不同句子（禁止按数组下标猜测），且必须来自不同时间窗口（尽量来自不同 time，服务端强制同一 entryId 不可重复）。
+                优先选语义完整独立、无错字、有明确定义或因果关系的句子，彼此围绕课程核心知识，不要选只有局部细节或与用户目标无关的句子。候选不足 3 条时按实际数量填写。
+                topic：不超过 20 字的简短知识点名称，准确概括该句主题，不带方括号时间戳。
+                question：一道具体明确的自测问题，其答案就是所选原句本身（问题要问该原句直接陈述的事实，不要问原句没回答的扩展问题），不带“问：”前缀和方括号时间戳。
+                misreading：一句与所选原句直接相反或典型混淆的错误说法（只改一个关键条件、否定词或概念对应关系），不引入原句之外的新术语、例子或额外限定，不带“误读”等前缀和方括号时间戳。
+                suggestions：1 至 3 条针对已选主题的复习建议，不扩展新知识点事实。
+                只输出以下 JSON 结构：
+                {"title":"主题","concepts":[{"sentenceId":1,"topic":"简短知识点名称","question":"具体自测问题？","misreading":"直接相反的错误说法"}],
                 "suggestions":["复习建议"]}
 
                 UserGoal:
@@ -368,18 +370,25 @@ public class VideoAgentModel {
             }
         }
         String prompt = """
-                你是独立复核学习笔记的 Critic。核对用户全部要求、Plan、笔记的标题、建议和全部栏目。
-                按编号逐条审查结论、大纲、重点、自测问答和易错点。EvidenceCatalog 是从原始时间轴独立查得的被引片段。
-                逐项检查 timestampMs 是否等于目录项 startMs、source 和 content 是否完全一致，
-                以及证据原文的语义是否真正支持 claim 中的每个事实。每个知识点必须以自身绑定的原文为依据，
-                不可借用其他条目，不允许添加新事实、遗漏必要条件或扩大适用范围。
-                检查每道题能否由答案直接回答，易错点是否正确区分了误解与原文支持的观点。
-                [mm:ss] 标记的是原始识别窗口起点。检查引用时间、原文及答案三者的一致性。
-                不得新增未约定的行业、例题、题型、数量或格式要求。所有要求均满足才可通过。
+                你是独立复核学习笔记的 Critic，只做语义与产物质量检查，只负责检查不负责改写。
+                结构约定：conclusions 中每条结论是服务端从被引识别窗口中逐字摘出的完整原句；keypoints 复用该原句，
+                quiz 的“答”复用该原句，pitfalls 的“纠正”复用该原句，pitfalls 的“误读”是需要被原句否定的错误说法。
+                EvidenceCatalog 给出的是这些原句所在的完整原始识别窗口文本（ASR 或 OCR），一个窗口可能包含多句话，结论只对应其中一句，不需要覆盖同窗口其他句子。
+                服务端已逐字核对每条 evidence 的 timestampMs、source、content 与原始时间轴完全一致（不要复述确认这些信息，也不要把字节比对过程写进数组）。
+
+                硬性检查项（仅限以下 4 项）：
+                1. 每条 conclusions 是否逐字包含在对应 evidence.content 中（claim 相同者对应），且该原句本身语义完整可读（若原句本身因 ASR 错字导致核心意思读不懂，把该结论写入 unsupportedClaims 并说明哪个词读不懂）。逐字摘自证据的原句，不得判为“改写、截断上下文、扩大范围或添加新事实”。
+                2. 同下标的 outline 主题是否贴合该原句内容；quiz 的问题是否能由该原句直接回答（答案就是原句）；pitfalls 的“误读”是否确实与该原句相悖、且“纠正”与原句一致。
+                3. outline、keypoints、quiz、pitfalls 四个栏目均非空且条数与结论一致，每项末尾或其中的 [mm:ss] 时间戳与该结论证据的 timestampMs 换算一致（mm = timestampMs/1000/60，ss = (timestampMs/1000)%60）。
+                4. 标题非空，suggestions 是围绕已选知识点的复习建议，未把证据之外的新事实当作结论断言。
+
+                验收边界：本任务是“提炼核心知识点”的精选摘要，不要求 3~5 个知识点覆盖全片所有主题或满足某种“体系化/层次分明”的主观结构；
+                不要求“重点难点”换措辞与结论区分开（按设计重点难点就是复用已核验原句）；不得把大纲页提到但未展开的主题当作遗漏；不得要求补充额外例题、题型或格式。
+                输出纪律：passed=true 时 feedback、missingRequirements、unsupportedClaims、requiredTimestamps 四个数组必须全部为 []，
+                严禁把“确认无误”“无跳步”等肯定性评语或可选润色建议写入数组。passed=false 时只写真实违反上述硬性项的具体问题（引用原句与具体差异），
+                feedback 给出可直接修改的动作；只有确实缺少原句证据时才填 requiredTimestamps。只返回规定 JSON 字段。
                 返回 JSON，字段为 passed (boolean), feedback (string[]), missingRequirements (string[]),
                 unsupportedClaims (string[]), requiredTimestamps (long[], 毫秒)。
-                通过时四个数组均为空。不通过时逐条写出实际错误及修正要求，缺少证据时给出所需时间点。
-                不写客套话、确认无误的条目或不影响正确性的润色建议。
                 """ + modeSuffix("模式要求", modeInstruction)
                 + "\nUserGoal:\n" + context.userGoal()
                 + "\nPlan:\n" + objectMapper.writeValueAsString(plan)
@@ -453,7 +462,8 @@ public class VideoAgentModel {
             if (type == EvidenceBinder.Draft.class) {
                 correction += "请核对 conclusions 非空，每条结论逐字绑定 claim 和有效的整数 evidenceIds。";
             } else if (type == LearningExcerpts.Selection.class) {
-                correction += "请仅选择 3 到 5 个不同原句的 sentenceId，逐条核对编号，所有字段非空，不能输出 claim 或 evidenceIds。";
+                correction += "请仅从候选 Sentences 中选择 3 到 5 个不同的 sentenceId（且来自不同 entryId 时间窗口），逐条核对编号，"
+                        + "topic、question、misreading 非空且不带方括号时间戳，不要输出 answer、conclusions 或 evidenceIds。";
             }
             return validate.apply(parseJson(gateway.chat(stage, prompt + correction), type));
         }
