@@ -36,14 +36,14 @@ public class AliyunAsrUtils {
             .retryOnConnectionFailure(true)
             .build();
 
-    public AliyunAsrUtils(@Value("${ai.deepseek.api-key}") String apiKey,
-                          @Value("${ai.asr.url}") String transcriptionUrl,
-                          @Value("${ai.asr.model}") String model,
+    public AliyunAsrUtils(@Value("${ai.asr.api-key:}") String apiKey,
+                          @Value("${ai.asr.url:http://127.0.0.1:17868/v1/audio/transcriptions}") String transcriptionUrl,
+                          @Value("${ai.asr.model:sensevoice}") String model,
                           ObjectMapper objectMapper) {
-        this.apiKey = apiKey;
+        this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.objectMapper = objectMapper;
-        this.transcriptionUrl = transcriptionUrl;
-        this.model = model;
+        this.transcriptionUrl = transcriptionUrl == null ? "" : transcriptionUrl.trim();
+        this.model = model == null ? "" : model.trim();
     }
 
     /** 一句转写及其在当前音频文件内的起止时间。endSeconds 不大于 startSeconds 时表示接口没给时间。 */
@@ -124,11 +124,13 @@ public class AliyunAsrUtils {
                 .addFormDataPart("model", model)
                 .addFormDataPart("response_format", verbose ? "verbose_json" : "json")
                 .build();
-        Request request = new Request.Builder()
+        Request.Builder requestBuilder = new Request.Builder()
                 .url(transcriptionUrl)
-                .addHeader("Authorization", "Bearer " + apiKey)
-                .post(requestBody)
-                .build();
+                .post(requestBody);
+        if (!apiKey.isEmpty()) {
+            requestBuilder.addHeader("Authorization", "Bearer " + apiKey);
+        }
+        Request request = requestBuilder.build();
 
         try (Response response = client.newCall(request).execute()) {
             String body = response.body() == null ? "" : response.body().string();

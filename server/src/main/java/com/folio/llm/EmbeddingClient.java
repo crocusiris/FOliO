@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-/** OpenAI 兼容的 Embedding 接口客户端（默认 BAAI/bge-m3）。 */
+/** OpenAI 兼容的 Embedding 接口客户端（默认本地 bge-small-zh-v1.5，无密钥时不携带 Authorization 头）。 */
 @Component
 public class EmbeddingClient {
 
@@ -29,13 +29,13 @@ public class EmbeddingClient {
             .readTimeout(120, TimeUnit.SECONDS)
             .build();
 
-    public EmbeddingClient(@Value("${ai.deepseek.api-key}") String apiKey,
-                           @Value("${ai.deepseek.base-url}") String baseUrl,
-                           @Value("${ai.embedding.model:BAAI/bge-m3}") String model,
+    public EmbeddingClient(@Value("${ai.embedding.api-key:}") String apiKey,
+                           @Value("${ai.embedding.base-url:http://127.0.0.1:17868/v1}") String baseUrl,
+                           @Value("${ai.embedding.model:bge-small-zh-v1.5}") String model,
                            ObjectMapper objectMapper) {
-        this.apiKey = apiKey;
-        this.baseUrl = baseUrl.replaceAll("/+$", "");
-        this.model = model;
+        this.apiKey = apiKey == null ? "" : apiKey.trim();
+        this.baseUrl = baseUrl == null ? "" : baseUrl.trim().replaceAll("/+$", "");
+        this.model = model == null ? "" : model.trim();
         this.objectMapper = objectMapper;
     }
 
@@ -43,11 +43,13 @@ public class EmbeddingClient {
         if (text == null || text.isBlank()) return List.of();
         try {
             String requestJson = objectMapper.writeValueAsString(Map.of("model", model, "input", text));
-            Request request = new Request.Builder()
+            Request.Builder requestBuilder = new Request.Builder()
                     .url(baseUrl + "/embeddings")
-                    .addHeader("Authorization", "Bearer " + apiKey)
-                    .post(RequestBody.create(requestJson, MediaType.parse("application/json; charset=utf-8")))
-                    .build();
+                    .post(RequestBody.create(requestJson, MediaType.parse("application/json; charset=utf-8")));
+            if (!apiKey.isEmpty()) {
+                requestBuilder.addHeader("Authorization", "Bearer " + apiKey);
+            }
+            Request request = requestBuilder.build();
 
             try (Response response = client.newCall(request).execute()) {
                 if (!response.isSuccessful() || response.body() == null) {

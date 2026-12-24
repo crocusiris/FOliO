@@ -29,6 +29,8 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -59,6 +61,9 @@ public class LlmGateway {
 
     private static final int MAX_MODEL_ATTEMPTS = 3;
     private static final int MAX_CAUSE_DEPTH = 8;
+    private static final double KIMI_K26_INSTANT_TEMPERATURE = 0.6;
+    private static final Map<String, Object> KIMI_K26_INSTANT_CUSTOM_PARAMETERS =
+            Map.of("thinking", Map.of("type", "disabled"));
 
     private final ChatModel chatModel;
     private final StreamingChatModel streamingChatModel;
@@ -69,32 +74,76 @@ public class LlmGateway {
     private final double outputPricePerMillion;
 
     @Autowired
-    public LlmGateway(@Value("${ai.deepseek.api-key}") String apiKey,
-                      @Value("${ai.deepseek.base-url}") String baseUrl,
-                      @Value("${ai.deepseek.model:deepseek-ai/DeepSeek-V3.2}") String modelName,
-                      @Value("${ai.deepseek.timeout-seconds:300}") long timeoutSeconds,
-                      @Value("${ai.deepseek.input-price-per-million:0}") double inputPricePerMillion,
-                      @Value("${ai.deepseek.output-price-per-million:0}") double outputPricePerMillion,
+    public LlmGateway(@Value("${ai.llm.api-key:}") String apiKey,
+                      @Value("${ai.llm.base-url:https://api.moonshot.cn/v1}") String baseUrl,
+                      @Value("${ai.llm.model:kimi-k2.6}") String modelName,
+                      @Value("${ai.llm.timeout-seconds:300}") long timeoutSeconds,
+                      @Value("${ai.llm.input-price-per-million:0}") double inputPricePerMillion,
+                      @Value("${ai.llm.output-price-per-million:0}") double outputPricePerMillion,
                       @Value("${agent.budget.max-estimated-cost:0}") double maxEstimatedCost,
                       AgentTelemetry telemetry,
                       @Qualifier("modelCallExecutor") ThreadPoolTaskExecutor modelCallExecutor) {
         this(
-                OpenAiChatModel.builder()
-                        .baseUrl(baseUrl)
-                        .apiKey(apiKey)
-                        .modelName(modelName)
-                        // 长视频证据 Prompt 可能超过 SDK 默认超时；重试由本类统一处理，避免嵌套重试。
-                        .timeout(Duration.ofSeconds(requirePositive(timeoutSeconds)))
-                        .maxRetries(0)
-                        .build(),
-                OpenAiStreamingChatModel.builder()
-                        .baseUrl(baseUrl)
-                        .apiKey(apiKey)
-                        .modelName(modelName)
-                        .timeout(Duration.ofSeconds(requirePositive(timeoutSeconds)))
-                        .build(),
+                buildChatModel(apiKey, baseUrl, modelName, timeoutSeconds),
+                buildStreamingChatModel(apiKey, baseUrl, modelName, timeoutSeconds),
                 timeoutSeconds, inputPricePerMillion, outputPricePerMillion, maxEstimatedCost,
                 telemetry, modelCallExecutor);
+    }
+
+    static OpenAiChatModel buildChatModel(String apiKey,
+                                          String baseUrl,
+                                          String modelName,
+                                          long timeoutSeconds) {
+        String normalizedBaseUrl = baseUrl == null ? "" : baseUrl.trim();
+        String normalizedModelName = modelName == null ? "" : modelName.trim();
+        OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
+                .baseUrl(normalizedBaseUrl)
+                .apiKey(normalizeApiKey(apiKey))
+                .modelName(normalizedModelName)
+                // 长视频证据 Prompt 可能超过 SDK 默认超时；重试由本类统一处理，避免嵌套重试。
+                .timeout(Duration.ofSeconds(requirePositive(timeoutSeconds)))
+                .maxRetries(0);
+        if (isKimiK26(normalizedModelName)) {
+            // Moonshot kimi-k2.6 非思考 instant 模式要求 thinking={type:disabled} 且 temperature=0.6。
+            builder.temperature(KIMI_K26_INSTANT_TEMPERATURE)
+                    .customParameters(KIMI_K26_INSTANT_CUSTOM_PARAMETERS);
+        }
+        return builder.build();
+    }
+
+    static OpenAiStreamingChatModel buildStreamingChatModel(String apiKey,
+                                                            String baseUrl,
+                                                            String modelName,
+                                                            long timeoutSeconds) {
+        String normalizedBaseUrl = baseUrl == null ? "" : baseUrl.trim();
+        String normalizedModelName = modelName == null ? "" : modelName.trim();
+        OpenAiStreamingChatModel.OpenAiStreamingChatModelBuilder builder = OpenAiStreamingChatModel.builder()
+                .baseUrl(normalizedBaseUrl)
+                .apiKey(normalizeApiKey(apiKey))
+                .modelName(normalizedModelName)
+                .timeout(Duration.ofSeconds(requirePositive(timeoutSeconds)));
+        if (isKimiK26(normalizedModelName)) {
+            builder.temperature(KIMI_K26_INSTANT_TEMPERATURE)
+                    .customParameters(KIMI_K26_INSTANT_CUSTOM_PARAMETERS);
+        }
+        return builder.build();
+    }
+
+    static boolean isKimiK26(String modelName) {
+        if (modelName == null) return false;
+        String normalized = modelName.trim().toLowerCase(Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        if (slash >= 0) normalized = normalized.substring(slash + 1);
+        return normalized.equals("kimi-k2.6")
+                || normalized.startsWith("kimi-k2.6-")
+                || normalized.startsWith("kimi-k2.6_")
+                || normalized.startsWith("kimi-k2.6:");
+    }
+
+    static String normalizeApiKey(String apiKey) {
+        if (apiKey == null) return null;
+        String trimmed = apiKey.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     LlmGateway(ChatModel chatModel,

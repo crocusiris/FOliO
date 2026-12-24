@@ -149,11 +149,15 @@ sequenceDiagram
 cp .env.example .env
 ```
 
-编辑 `.env`，替换数据库、Redis、MinIO、Qdrant 的示例密码，并填入 `SILICONFLOW_API_KEY`。
+编辑 `.env`，替换数据库、Redis、MinIO、Qdrant 的示例密码，并填入 `LLM_API_KEY`（按需修改 `LLM_BASE_URL` 与 `LLM_MODEL`）。
 
 > **提示**：
 > - 全新初始化数据库时，`DB_USERNAME` 与 `MYSQL_APP_USER` 必须一致，且 `DB_NAME` 需与 `DB_URL` 中的库名一致（默认库名、数据库应用账号与 `MINIO_ACCESS_KEY` 均为 `folio`）。
-> - 默认 LLM 为 `deepseek-ai/DeepSeek-V3.2`，Embedding 为 `BAAI/bge-m3`，ASR 为 `TeleAI/TeleSpeechASR`。
+> - **模型与服务隔离**：
+>   - **LLM**（`LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`）：兼容任意 OpenAI 协议服务，默认 Moonshot `https://api.moonshot.cn/v1` + `kimi-k2.6`（对该型号普通与流式请求均启用 instant 非思考模式 `thinking={"type":"disabled"}` 与 `temperature=0.6`；其他模型按通用方式请求）。
+>   - **ASR**（`ASR_URL`、`ASR_API_KEY`、`ASR_MODEL`）：默认本地 `http://127.0.0.1:17868/v1/audio/transcriptions`，模型为 `sensevoice`，默认无密钥（留空不发 `Authorization` 头）。
+>   - **Embedding**（`EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL`）：默认本地 `http://127.0.0.1:17868/v1`，模型为 `bge-small-zh-v1.5`，默认无密钥（留空不发 `Authorization` 头）。
+>   - 三个服务的密钥完全隔离，不会跨服务复用或回退。
 > - 若在部分 Linux 环境下使用静态版 `ffmpeg` 访问 `http://localhost:9000` 出现 DNS 解析异常，可将 `MINIO_PUBLIC_ENDPOINT` 设为 `http://127.0.0.1:9000`。
 
 #### 3. 启动中间件基础设施
@@ -283,7 +287,7 @@ FOliO/
 | 后端启动无法连接 MySQL / Redis | 运行 `docker compose --env-file .env ps` 确认容器处于 `healthy`，并核对 `.env` 密码 |
 | 静态版 `ffmpeg` 读取 MinIO 预签名链接失败 | 在 `.env` 设置 `MINIO_PUBLIC_ENDPOINT=http://127.0.0.1:9000` 避开静态 glibc DNS 解析问题 |
 | 在线视频（如 B 站）导入返回 HTTP 412 | 安装 `yt-dlp` 并在 `.env` 配置 `YTDLP_COOKIES`（Netscape 格式 cookie 文件） |
-| AI 接口返回 401 或模型不可用 | 检查 `SILICONFLOW_API_KEY` 与 `LLM_MODEL`，修改后重启后端 |
+| AI 接口返回 401 或模型不可用 | 分别检查 LLM（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`）、ASR（`ASR_URL` / `ASR_API_KEY` / `ASR_MODEL`）与 Embedding（`EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL`），修改后重启后端 |
 | 前端请求报 `Invalid CORS request` | 确认前端访问来源已加入 `.env` 的 `CORS_ALLOWED_ORIGINS` |
 
 ---

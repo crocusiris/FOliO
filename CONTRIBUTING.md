@@ -13,7 +13,7 @@
 
 ```bash
 cp .env.example .env
-# 填写本地密码与 SILICONFLOW_API_KEY 后启动基础设施
+# 填写本地密码与 LLM_API_KEY 后启动基础设施
 ./scripts/dev-up.sh
 ```
 
