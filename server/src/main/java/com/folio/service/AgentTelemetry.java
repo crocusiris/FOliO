@@ -73,6 +73,10 @@ public class AgentTelemetry {
         currentTrace.remove();
     }
 
+    String currentTraceId() {
+        return currentTrace.get();
+    }
+
     public void flush(String traceId) {
         TraceData trace = traces.get(traceId);
         if (trace != null) persist(trace);

@@ -16,9 +16,22 @@ public final class AgentExecutionBudget {
 
     public static Scope open(long maxDurationMs) {
         if (maxDurationMs < 1) throw new IllegalArgumentException("Agent 执行时长预算必须大于 0");
+        return openAt(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxDurationMs));
+    }
+
+    static long currentDeadlineNanos() {
+        Long deadline = DEADLINE_NANOS.get();
+        return deadline == null ? Long.MAX_VALUE : deadline;
+    }
+
+    static Scope openAt(long deadlineNanos) {
         Long previous = DEADLINE_NANOS.get();
-        long requested = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxDurationMs);
-        DEADLINE_NANOS.set(previous == null ? requested : Math.min(previous, requested));
+        long effective = previous == null ? deadlineNanos : Math.min(previous, deadlineNanos);
+        if (effective == Long.MAX_VALUE) {
+            DEADLINE_NANOS.remove();
+        } else {
+            DEADLINE_NANOS.set(effective);
+        }
         return () -> {
             if (previous == null) {
                 DEADLINE_NANOS.remove();
