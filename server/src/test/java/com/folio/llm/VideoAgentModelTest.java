@@ -181,6 +181,9 @@ class VideoAgentModelTest {
         assertTrue(criticPrompt.getValue().contains("写入 missingRequirements"));
         assertTrue(criticPrompt.getValue().contains("不得强制增加用户没有指定的话题"));
         assertTrue(criticPrompt.getValue().contains("逐条检查以下 3 项语义要求"));
+        assertTrue(criticPrompt.getValue().contains("未被摘录的相邻口语过渡句绝不属于证据噪声"));
+        assertTrue(criticPrompt.getValue().contains("题干无需剧透答案术语"));
+        assertTrue(criticPrompt.getValue().contains("还能措辞更精确"));
         assertFalse(plannerPrompt.getValue().contains("s3://internal/course.mp4"));
         assertFalse(criticPrompt.getValue().contains("https://internal.example/frame.jpg"));
     }

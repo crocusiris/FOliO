@@ -468,14 +468,14 @@ public class VideoAgentModel {
                 每条 evidence 与原始时间轴逐字一致；每条 conclusions 逐字摘自其绑定 evidence.content；
                 四个栏目齐全、条数与结论一致、每栏每项 [mm:ss] 都与证据时间一致，重点、答和纠正均原样复用对应原句（EvidenceCatalog 中的 time 字段就是该窗口的 [mm:ss]）。
 
-                背景说明：EvidenceCatalog.content 是 15 秒语音识别（ASR）或画面文字（OCR）窗口原文，含正常同音错字和口语噪声。
-                conclusions 是逐字摘录的原句，keypoints、quiz 的“答”和 pitfalls 的“纠正”都复用该原句，pitfalls 的“误读”是待纠正的错误说法。
-                请结合该条 evidence.content 上下文理解原句含义；不要把 ASR 同音错字当成模型编造、改写、截断上下文或扩大范围，
-                也不要因主题/问题/误读使用了规范术语而原句是错字写法就判不一致。
+                背景说明：EvidenceCatalog.content 是 15 秒固定时长语音识别（ASR）或画面文字（OCR）窗口原文，同一窗口内天然包含所选原句前后的相邻口语过渡句，且含正常同音错字和口语噪声。
+                conclusions 是从窗口中逐字摘录的单句原句，keypoints、quiz 的“答”和 pitfalls 的“纠正”都复用该原句，pitfalls 的“误读”是待纠正的错误说法。
+                请结合该条 evidence.content 上下文理解所选原句含义，但只审查被摘录的该单句原句及其对应的四个栏目；同一 15 秒窗口内未被摘录的相邻口语过渡句绝不属于证据噪声或选材缺陷。
+                不要把 ASR 同音错字当成模型编造、改写、截断上下文或扩大范围，也不要因主题/问题/误读使用了规范术语而原句是错字写法就判不一致。
 
                 逐条检查以下 3 项语义要求：
-                1. 结合上下文，该原句是否表达了一个可理解的明确知识点（不是纯寒暄报幕、目录过渡、无法理解的乱码或没有完整命题的残句）。确实无法理解或不构成知识点的结论才写入 unsupportedClaims 并说明原因。
-                2. 同下标（指四个栏目各自 items 数组中的相同下标，栏目顺序为 outline、keypoints、quiz、pitfalls）的 outline 主题是否准确概括该原句核心内容；quiz 的问题是否在问该原句陈述的事实、且答案（原句）能回答它；pitfalls 的“误读”是否确实与该原句意思相反、且“纠正”与原句一致（服务端已保证“纠正”复用原句）。
+                1. 结合上下文，该原句本身是否表达了一个可理解的明确知识点（不是纯寒暄报幕、目录过渡、无法理解的乱码或没有完整命题的残句）。只有原句本身确实无法理解或不构成知识点的结论才写入 unsupportedClaims 并说明原因。
+                2. 同下标（指四个栏目各自 items 数组中的相同下标，栏目顺序为 outline、keypoints、quiz、pitfalls）的 outline 主题是否合理概括该原句核心内容（不要求覆盖同窗口未摘录的相邻句）；quiz 的问题是否在问该原句陈述的事实、且答案（原句）能回答它（题干无需剧透答案术语；仅当答非所问、超出原句范围，或原句含并列要点而问题/误读遗漏其中关键对象时才判不通过）；pitfalls 的“误读”是否确实与该原句意思相反或构成典型混淆、且“纠正”与原句一致（服务端已保证“纠正”复用原句）。
                 3. suggestions 是否围绕已选知识点给出复习建议，未把证据之外的新事实当作课程结论断言。
 
                 除上述 3 项语义检查外，必须逐项核对 UserGoal 或 Plan 明确指定的主题和约束是否均已满足；
@@ -484,8 +484,9 @@ public class VideoAgentModel {
 
                 验收边界：这是精选核心知识点摘要，不要求覆盖全片所有主题或特定“体系化”结构；不要求“重点难点”换措辞；
                 不把大纲页提到但未展开的主题当遗漏；不得要求补充额外例题、题型或格式；用户目标、Plan 和明确模式要求之外的指标不要新增。
+                只有存在上述实质性语义错误或明确要求遗漏时，passed 才可为 false；若主题已合理概括原句、问题可由原句作答、误读确属反向错误说法，仅存在“还能措辞更精确”的可选润色空间或同窗口含相邻口语过渡句，必须判定 passed=true。
                 输出纪律：passed=true 时 feedback、missingRequirements、unsupportedClaims、requiredTimestamps 四个数组必须全部为 []，
-                严禁写入确认无误的评语或可选润色建议。passed=false 时 feedback 只写具体可执行的修改动作，missingRequirements 只写明确要求的遗漏；
+                严禁写入确认无误的评语或可选润色建议。passed=false 时 feedback 只写修复实质性错误的具体动作，missingRequirements 只写明确要求的遗漏；
                 unsupportedClaims 只放确实违反第 1/2 项的结论；requiredTimestamps 通常返回 []（证据已在目录中，错字或选材不佳应通过反馈重选其他原句，而非重载同一时间戳）。
                 只返回 JSON，字段为 passed (boolean)、feedback、missingRequirements、unsupportedClaims (string[])、requiredTimestamps (long[]，毫秒)。
                 """ + modeSuffix("模式要求", modeInstruction)
