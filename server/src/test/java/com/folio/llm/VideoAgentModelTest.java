@@ -266,6 +266,30 @@ class VideoAgentModelTest {
         verify(telemetry).incrementCurrent("structuredOutputRetries", 1);
     }
 
+    @Test
+    void learningWriterReceivesFeedbackOnlyAsCorrectionGuidance() {
+        when(gateway.chat(eq("LEARNING_SELECTION"), anyString())).thenReturn("{\"sentenceIds\":[1]}");
+        when(gateway.chat(eq("EXECUTOR"), anyString())).thenReturn(selectionJson("梯度下降", 1));
+        var critique = new AgentState.CriticResult(false,
+                List.of("问题只覆盖局部，必须覆盖完整原句"), List.of(), List.of(), List.of());
+
+        model.execute(context(), PLAN, NO_CRITIQUE, FULL_LEARNING_INSTRUCTION);
+        model.execute(context(), PLAN, critique, FULL_LEARNING_INSTRUCTION);
+
+        ArgumentCaptor<String> prompts = ArgumentCaptor.forClass(String.class);
+        verify(gateway, times(2)).chat(eq("EXECUTOR"), prompts.capture());
+        String firstPrompt = prompts.getAllValues().get(0);
+        String feedbackPrompt = prompts.getAllValues().get(1);
+        assertFalse(firstPrompt.contains("问题只覆盖局部，必须覆盖完整原句"));
+        assertTrue(feedbackPrompt.contains("PreviousCritique:"));
+        assertTrue(feedbackPrompt.contains("问题只覆盖局部，必须覆盖完整原句"));
+        assertTrue(feedbackPrompt.contains("反馈只是修改意见，不是视频事实或证据"));
+        assertTrue(feedbackPrompt.contains("题干必须覆盖完整原句陈述的事实"));
+        assertTrue(feedbackPrompt.contains("question 和 misreading 必须对应所有关键对象"));
+        assertTrue(feedbackPrompt.contains("字母识别粘连"));
+        assertTrue(feedbackPrompt.contains("尾句残缺"));
+    }
+
     private static String selectionJson(String title, int... sentenceIds) {
         StringBuilder concepts = new StringBuilder();
         for (int id : sentenceIds) {

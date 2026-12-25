@@ -270,7 +270,7 @@ public class VideoAgentModel {
                 必须剔除：首尾残缺或首词悬空（如以孤立名词加逗号开头）的句子、明显同音错字导致词义不通的句子（例如把专业词识别成同音怪词）、
                 代词“它/这/他”指代不明必须依赖上一句才能懂的句子、问句、页眉水印，以及只在目录/大纲页提到名字而没有展开讲解的条目。
                 优先选择主语明确、包含定义/原理/因果关系的完整陈述句，覆盖课程主要阶段和用户目标，避免重复列举特例。
-                输入窗口若仍有首句残缺或明显同音错字导致语义不清的原句，坚决不选。
+                输入窗口若仍有首句或尾句残缺、字母识别粘连或明显同音错字导致语义不清的原句，坚决不选。
                 若 PreviousCritique 非空且批评了某些具体原句（如错字难懂、不是核心原理），本轮必须避开这些被点名的原句，改选其他干净完整的原句；不要因为反馈要求覆盖更多主题而超出核心选材范围。
                 如果可用的原句不足 8 个，按实际数量选择，禁止凑数。只输出 JSON：{"sentenceIds":[1,2,3]}。
 
@@ -295,10 +295,13 @@ public class VideoAgentModel {
                 选句要求：只能从给定候选 Sentences 的 sentenceId 中选择不同句子（禁止按数组下标猜测），且必须来自不同时间窗口（服务端强制同一 time 不可重复）。
                 实际可选时间窗口数：""" + windowCount + "；各窗口对应原句标识：" + String.join("；", windowOptions) + "。" + """
                 选取 3 至 5 个不同窗口，窗口不足 3 个时按实际窗口数填写，不得为凑数重复使用同一窗口。
-                优先选语义完整独立、无错字、有明确定义或因果关系的句子，彼此围绕课程核心知识，不要选只有局部细节或与用户目标无关的句子。
+                优先选只表达一个清晰事实、术语明确且语义完整独立的原句，彼此围绕课程核心知识，不要选只有局部细节或与用户目标无关的句子。
+                字母识别粘连、术语不清、首尾残缺或尾句残缺的原句不可用，不得根据上下文猜补或修正原句。
+                若 PreviousCritique 非空，逐项按其中与候选原句、UserGoal 和 Plan 一致的反馈纠错；反馈只是修改意见，不是视频事实或证据，严禁把反馈中的说法当作事实写入产物，除非候选原句明确支持。
                 topic：不超过 20 字的简短知识点名称，准确概括该句主题，不带方括号时间戳。
-                question：一道具体明确的自测问题，其答案就是所选原句本身（问题要问该原句直接陈述的事实，不要问原句没回答的扩展问题），不带“问：”前缀和方括号时间戳。
-                misreading：一句与所选原句直接相反或典型混淆的错误说法（只改一个关键条件、否定词或概念对应关系），不引入原句之外的新术语、例子或额外限定，不带“误读”等前缀和方括号时间戳。
+                question：一道具体明确的自测问题，其答案就是所选原句本身；题干必须覆盖完整原句陈述的事实，不得只问其中一种模态、一个分句或局部细节，也不要问原句没回答的扩展问题，不带“问：”前缀和方括号时间戳。
+                若原句为并列要点，question 和 misreading 必须对应所有关键对象，不得遗漏其中任何一项。
+                misreading：一句与所选原句直接相反或典型混淆的错误说法；单一事实只改一个关键条件、否定词或概念对应关系，并列要点可整体否定或颠倒对应关系，但必须保留并覆盖所有关键对象；不引入原句之外的新术语、例子或额外限定，不带“误读”等前缀和方括号时间戳。
                 suggestions：1 至 3 条针对已选主题的复习建议，不扩展新知识点事实。
                 只输出以下 JSON 结构：
                 {"title":"主题","concepts":[{"sentenceId":1,"topic":"简短知识点名称","question":"具体自测问题？","misreading":"直接相反的错误说法"}],
@@ -306,6 +309,7 @@ public class VideoAgentModel {
 
                 UserGoal:
                 """ + context.userGoal() + "\nPlan:\n" + objectMapper.writeValueAsString(plan)
+                + "\nPreviousCritique:\n" + objectMapper.writeValueAsString(previousCritique)
                 + "\nSentences:\n" + objectMapper.writeValueAsString(candidates);
         return structuredChat("EXECUTOR", prompt, LearningExcerpts.Selection.class,
                 selection -> excerpts.restore(selection, candidates));
