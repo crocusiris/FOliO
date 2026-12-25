@@ -177,6 +177,10 @@ class VideoAgentModelTest {
         assertTrue(criticPrompt.getValue().contains("语义与教学一致性检查"));
         assertTrue(criticPrompt.getValue().contains("逐字摘自"));
         assertTrue(criticPrompt.getValue().contains("不得要求补充额外例题、题型或格式"));
+        assertTrue(criticPrompt.getValue().contains("明确指定的主题和约束"));
+        assertTrue(criticPrompt.getValue().contains("写入 missingRequirements"));
+        assertTrue(criticPrompt.getValue().contains("不得强制增加用户没有指定的话题"));
+        assertTrue(criticPrompt.getValue().contains("逐条检查以下 3 项语义要求"));
         assertFalse(plannerPrompt.getValue().contains("s3://internal/course.mp4"));
         assertFalse(criticPrompt.getValue().contains("https://internal.example/frame.jpg"));
     }
@@ -230,6 +234,11 @@ class VideoAgentModelTest {
         }
         assertTrue(result.sections().get(2).items().getFirst().contains("答：" + source));
         assertTrue(result.sections().get(3).items().getFirst().contains("纠正：" + source));
+        ArgumentCaptor<String> writerPrompt = ArgumentCaptor.forClass(String.class);
+        verify(gateway).chat(eq("EXECUTOR"), writerPrompt.capture());
+        assertTrue(writerPrompt.getValue().contains("实际可选时间窗口数：1"));
+        assertTrue(writerPrompt.getValue().contains("[02:00]：sentenceId 1"));
+        assertTrue(writerPrompt.getValue().contains("不得为凑数重复使用同一窗口"));
     }
 
     @Test
@@ -382,6 +391,28 @@ class VideoAgentModelTest {
         assertFalse(timeVerdict.passed());
         assertEquals(List.of(), countVerdict.requiredTimestamps());
         assertEquals(List.of(), timeVerdict.requiredTimestamps());
+        org.mockito.Mockito.verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void studyNotesCritiqueChecksEverySectionTimestampAndVerbatimAnswer() {
+        String claim = "梯度下降通过迭代更新参数来最小化损失函数。";
+        var evidence = List.of(new AnalysisResult.Evidence(120000, "ASR", claim, claim));
+        var missingTimeSections = new java.util.ArrayList<>(studySections(claim, "02:00", 1));
+        missingTimeSections.set(0, new AnalysisResult.Section("outline", "大纲", List.of("梯度下降主题")));
+        var missingTime = new AnalysisResult("标题", List.of(claim), evidence, List.of(), missingTimeSections);
+        var wrongAnswerSections = new java.util.ArrayList<>(studySections(claim, "02:00", 1));
+        wrongAnswerSections.set(2, new AnalysisResult.Section("quiz", "自测",
+                List.of("问：如何最小化损失？ 答：" + claim + "保证达到全局最优。 [02:00]")));
+        var wrongAnswer = new AnalysisResult("标题", List.of(claim), evidence, List.of(), wrongAnswerSections);
+
+        var timeVerdict = model.critique(context(), PLAN, missingTime, FULL_LEARNING_INSTRUCTION);
+        var answerVerdict = model.critique(context(), PLAN, wrongAnswer, FULL_LEARNING_INSTRUCTION);
+
+        assertFalse(timeVerdict.passed());
+        assertTrue(timeVerdict.feedback().getFirst().contains("outline"));
+        assertFalse(answerVerdict.passed());
+        assertTrue(answerVerdict.feedback().getFirst().contains("quiz"));
         org.mockito.Mockito.verifyNoInteractions(gateway);
     }
 

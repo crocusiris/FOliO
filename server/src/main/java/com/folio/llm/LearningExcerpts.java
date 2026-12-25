@@ -92,7 +92,8 @@ final class LearningExcerpts {
     }
 
     AnalysisResult restore(Selection selection, List<Sentence> candidates) {
-        int minConcepts = candidates == null ? 1 : Math.max(1, Math.min(3, candidates.size()));
+        int minConcepts = candidates == null ? 1 : Math.max(1, Math.min(3,
+                (int) candidates.stream().map(Sentence::time).distinct().count()));
         if (candidates == null || candidates.isEmpty()) {
             throw new IllegalArgumentException("候选原句不能为空");
         }
@@ -103,7 +104,7 @@ final class LearningExcerpts {
         }
         List<LearningDraft.Concept> concepts = new ArrayList<>();
         var usedSentences = new HashSet<Integer>();
-        var usedEntries = new HashSet<Integer>();
+        var usedWindows = new HashSet<String>();
         for (Choice choice : selection.concepts()) {
             if (choice == null || choice.sentenceId() < 1 || choice.sentenceId() > sentences.size()) {
                 throw new IllegalArgumentException("引用的原句不存在");
@@ -111,7 +112,7 @@ final class LearningExcerpts {
             Sentence source = sentences.get(choice.sentenceId() - 1);
             if (!candidates.contains(source)) throw new IllegalArgumentException("引用超出本轮候选原句");
             if (!usedSentences.add(choice.sentenceId())) throw new IllegalArgumentException("同一原句不可重复使用");
-            if (!usedEntries.add(source.entryId())) throw new IllegalArgumentException("同一证据窗口不可重复使用");
+            if (!usedWindows.add(source.time())) throw new IllegalArgumentException("同一证据窗口不可重复使用");
             String topic = cleanField(choice.topic(), "知识点主题");
             String question = cleanField(choice.question(), "自测问题");
             question = QUESTION_PREFIX.matcher(question).replaceFirst("").strip();

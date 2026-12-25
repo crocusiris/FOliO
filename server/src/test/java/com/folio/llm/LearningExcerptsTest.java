@@ -77,6 +77,38 @@ class LearningExcerptsTest {
     }
 
     @Test
+    void asrAndOcrFromOneTimestampCountAsOneWindow() {
+        var binder = EvidenceBinder.fromSegments(List.of(
+                new VideoContext.VideoSegment(60_000, 75_000, "学习率控制步长。",
+                        List.of("梯度下降迭代更新参数。"), List.of())));
+        var excerpts = new LearningExcerpts(binder);
+        var picked = excerpts.sentences();
+        assertEquals(2, picked.size());
+        var speech = new LearningExcerpts.Choice(1, "学习率", "什么控制步长？", "与步长无关");
+        var slide = new LearningExcerpts.Choice(2, "梯度下降", "如何更新参数？", "无需迭代");
+        var one = new LearningExcerpts.Selection("课", List.of(slide), List.of());
+        assertEquals("OCR", excerpts.restore(one, picked).evidence().getFirst().source());
+        assertThrows(IllegalArgumentException.class, () -> excerpts.restore(
+                new LearningExcerpts.Selection("课", List.of(speech, slide), List.of()), picked));
+    }
+
+    @Test
+    void minimumConceptCountUsesDistinctWindowsInsteadOfCandidateSentences() {
+        var binder = EvidenceBinder.fromSegments(List.of(
+                new VideoContext.VideoSegment(60_000, 75_000,
+                        "梯度下降通过迭代更新参数来最小化损失函数。学习率控制每次参数更新的步长大小。", List.of(), List.of())));
+        var excerpts = new LearningExcerpts(binder);
+        var picked = excerpts.shortlist(new LearningExcerpts.Shortlist(List.of(1, 2)));
+        var choice = new LearningExcerpts.Choice(1, "梯度下降", "如何最小化损失？", "无需迭代");
+
+        var result = excerpts.restore(new LearningExcerpts.Selection("课", List.of(choice), List.of()), picked);
+
+        assertEquals(1, result.conclusions().size());
+        assertThrows(IllegalArgumentException.class, () -> excerpts.restore(
+                new LearningExcerpts.Selection("课", List.of(choice, choice), List.of()), picked));
+    }
+
+    @Test
     void skipsFirstAsrClauseKeepsSingleAsrClauseAndFiltersOcrColumnNoise() {
         List<VideoContext.VideoSegment> segments = new ArrayList<>();
         segments.add(new VideoContext.VideoSegment(0, 15000,
