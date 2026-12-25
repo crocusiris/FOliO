@@ -8,6 +8,7 @@ import com.folio.service.VideoContextNotReadyException;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.NoSuchElementException;
 import java.util.concurrent.CompletionException;
@@ -83,6 +85,11 @@ public class ApiExceptionHandler {
         return build(HttpStatus.METHOD_NOT_ALLOWED, ErrorCode.INVALID_ARGUMENT.code(), "请求方法不被支持");
     }
 
+    @ExceptionHandler(TaskRejectedException.class)
+    public ResponseEntity<Result<Void>> busy(TaskRejectedException error) {
+        return build(HttpStatus.TOO_MANY_REQUESTS, ErrorCode.RATE_LIMITED.code(), "服务正在处理其他任务，请稍后重试");
+    }
+
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Result<Void>> uploadTooLarge(MaxUploadSizeExceededException error) {
         return build(HttpStatus.PAYLOAD_TOO_LARGE, ErrorCode.PAYLOAD_TOO_LARGE.code(),
@@ -98,6 +105,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(NoSuchElementException.class)
     public ResponseEntity<Result<Void>> notFound(NoSuchElementException error) {
         return build(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND.code(), safe(error.getMessage(), "资源不存在"));
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Result<Void>> resourceNotFound(NoResourceFoundException error) {
+        return build(HttpStatus.NOT_FOUND, ErrorCode.NOT_FOUND.code(), "资源不存在");
     }
 
     @ExceptionHandler(SecurityException.class)

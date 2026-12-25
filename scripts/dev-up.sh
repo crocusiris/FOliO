@@ -52,6 +52,11 @@ node_major="$(node --version | sed 's/^v//' | cut -d. -f1)"
 (( java_major >= 21 )) || { echo "JDK 21+ is required; found $java_version" >&2; exit 1; }
 (( node_major >= 22 )) || { echo "Node.js 22+ is required; found $(node --version)" >&2; exit 1; }
 
+# 本地上传不依赖链接下载工具，缺少时仅提示。
+if ! command -v "${YTDLP_PATH:-yt-dlp}" >/dev/null || ! command -v "${FFMPEG_DIR:+$FFMPEG_DIR/}ffprobe" >/dev/null; then
+  echo "Video links need yt-dlp and ffprobe. Check YTDLP_PATH and FFMPEG_DIR before importing links." >&2
+fi
+
 docker info >/dev/null
 docker compose --env-file .env config --quiet
 

@@ -68,11 +68,12 @@
             id="video-url"
             v-model="upload.videoUrl"
             class="composer-input"
-            type="url"
+            type="text"
+            @paste="handlePaste"
             inputmode="url"
             autocomplete="off"
             spellcheck="false"
-            placeholder="粘贴 B 站 / YouTube / 抖音链接，或拖入本地视频…"
+            placeholder="粘贴 B 站 / YouTube / 抖音链接或分享文案…"
           />
 
           <div class="composer-bar">
@@ -143,6 +144,14 @@ const greetingTitle = computed(() => {
 })
 
 const pickFile = () => fileInput.value?.click()
+
+// 单行输入框会直接删除换行符，可能把下一行文案拼到 URL 末尾。
+const handlePaste = event => {
+  const text = event.clipboardData?.getData('text/plain')
+  if (!text || !/[\r\n]/.test(text)) return
+  event.preventDefault()
+  props.upload.videoUrl = text.replace(/[\r\n]+/g, ' ').trim()
+}
 
 const handleDragEnter = () => {
   dragDepth += 1

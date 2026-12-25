@@ -5,12 +5,13 @@ import com.folio.dto.ModeClassification;
 import com.folio.dto.RouteDecision;
 import com.folio.llm.VideoAgentModel;
 import org.redisson.api.RRateLimiter;
-import org.redisson.api.RateIntervalUnit;
 import org.redisson.api.RateType;
 import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+
+import java.time.Duration;
 
 /**
  * 意图路由器:把用户的自然语言分析目标交给 LLM,归类到某个具体的 {@link AnalysisMode}。
@@ -81,12 +82,12 @@ public class ModeRouter {
             RRateLimiter userLimiter = redissonClient.getRateLimiter(
                     "limit:ai:route:user:" + userId);
             userLimiter.trySetRate(
-                    RateType.OVERALL, USER_ROUTES_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
+                    RateType.OVERALL, USER_ROUTES_PER_MINUTE, Duration.ofMinutes(1));
             if (!userLimiter.tryAcquire()) return false;
 
             RRateLimiter globalLimiter = redissonClient.getRateLimiter("limit:ai:route:global");
             globalLimiter.trySetRate(
-                    RateType.OVERALL, GLOBAL_ROUTES_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
+                    RateType.OVERALL, GLOBAL_ROUTES_PER_MINUTE, Duration.ofMinutes(1));
             return globalLimiter.tryAcquire();
         } catch (RuntimeException e) {
             log.warn("自动意图路由限流器不可用,回退 GENERAL。userId={}", userId, e);

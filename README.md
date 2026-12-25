@@ -16,7 +16,7 @@
 
 </div>
 
-**FOliO** 是一个面向课程、会议与技术分享等长视频场景的视频学习与证据溯源 Agent。上传本地视频或粘贴 B 站 / YouTube 链接后，系统并行提取语音转写与关键帧画面文字，通过有证据约束的 `Planner → Executor → Critic` 闭环生成学习笔记、自测题与追问回答；每条结论附带精确到秒的 `[mm:ss]` 时间戳，点一下即可回跳原视频画面。
+**FOliO** 是一个面向课程、会议与技术分享等长视频场景的视频学习与证据溯源 Agent。上传本地视频或粘贴 B 站、YouTube 或抖音视频链接后，系统并行提取语音转写与关键帧画面文字，通过有证据约束的 `Planner → Executor → Critic` 闭环生成学习笔记、自测题与追问回答；每条结论附带精确到秒的 `[mm:ss]` 时间戳，点一下即可回跳原视频画面。
 
 ---
 
@@ -63,7 +63,7 @@
 ### 4. 混合检索、流式追问与多端接入
 - **Qdrant 语义 + 关键词混合检索**：每 5 分钟片段生成摘要、关键词与 Embedding；Qdrant 不可用时优雅降级到本地关键词匹配。
 - **SSE 实时进度与流式追问**：任务阶段通过 SSE 推送；分析完成后支持基于视频证据的流式追问（`/analysis/follow-up/stream`），并实时返回引用条数与证据支持率。
-- **Chrome 侧边栏扩展**：在 B 站 / YouTube 视频页一键抓取链接并提交分析，点击结论时间戳直接跳转原网页播放器进度（详见 [extension/README.md](extension/README.md)）。
+- **Chrome 侧边栏扩展**：在 B 站、YouTube 和抖音视频页抓取链接并提交分析，B 站和 YouTube 完整视频页支持点击时间戳跳转（详见 [extension/README.md](extension/README.md)）。
 - **Spring AI MCP Server**：内置 Streamable HTTP MCP 服务端（`/mcp`），可将视频库直接接入 Cursor、Claude Desktop 等外部 Agent 客户端。
 
 ---
@@ -85,6 +85,8 @@ sequenceDiagram
 
     User->>Web: 上传视频 / 粘贴链接并提交目标
     Web->>API: 分片上传与合并 / 链接导入
+    API-->>Web: 视频入库后返回 MediaSummary
+    Web->>API: 提交视频 ID 和分析目标
     API->>MQ: 投递视频分析任务
     API-->>Web: 返回 202 Accepted
     MQ->>Worker: 异步消费 + Redisson 分布式锁
@@ -119,7 +121,7 @@ sequenceDiagram
 | 层次 | 核心技术 | 职责 |
 | :--- | :--- | :--- |
 | Web 前端 | Vue 3、Vite（rolldown-vite）、SSE、Marked | 视频分片上传、对话工作台、实时进度、证据定位与流式追问 |
-| 浏览器扩展 | Chrome Extension Manifest V3（Side Panel） | B 站 / YouTube 当前页一键提交分析与时间戳跳转 |
+| 浏览器扩展 | Chrome Extension Manifest V3（Side Panel） | B 站、YouTube 和抖音当前页一键提交分析 |
 | 后端服务 | Java 21、Spring Boot 3.5.9、Undertow、MyBatis-Plus、Flyway | 鉴权、媒体管理、任务编排、SSE 推送与 REST API |
 | 消息与缓存 | RocketMQ 5.3.4、Redis 7.4、Redisson | 异步任务削峰、热缓存、分布式锁与速率限制 |
 | 存储与检索 | MySQL 8.0、MinIO、Qdrant | 业务主数据、Checkpoint 真源、视频对象与向量检索 |
@@ -141,7 +143,7 @@ sequenceDiagram
 | Docker | Compose v2 | 编排 MySQL、Redis、MinIO、Qdrant 与 RocketMQ |
 | FFmpeg | 5.0+ | 音频切分与关键帧抽取（使用 `-fps_mode vfr`） |
 | Tesseract | 5.x（含 `chi_sim`、`eng`） | 中英文关键帧 OCR |
-| yt-dlp | 可选 | 仅导入在线视频链接时需要 |
+| yt-dlp | 支持 `--js-runtimes` 的版本 | 仅导入在线视频链接时需要，同时需有 `ffprobe` 和支持 libx264、AAC 的 FFmpeg |
 
 #### 2. 配置环境变量
 
@@ -159,7 +161,7 @@ cp .env.example .env
 >   - **Embedding**（`EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`EMBEDDING_MODEL`）：默认本地 `http://127.0.0.1:17868/v1`，模型为 `bge-small-zh-v1.5`，默认无密钥（留空不发 `Authorization` 头）。
 >   - 三个服务的密钥完全隔离，不会跨服务复用或回退。
 > - 使用默认语音和向量配置时，在另一个终端运行 `bash scripts/local-media/start.sh`，保持进程运行。首次启动会下载模型，见[本机模型服务说明](scripts/local-media/README.md)。
-> - 若在部分 Linux 环境下使用静态版 `ffmpeg` 访问 `http://localhost:9000` 出现 DNS 解析异常，可将 `MINIO_PUBLIC_ENDPOINT` 设为 `http://127.0.0.1:9000`。
+> - 若在部分 Linux 环境下使用静态版 `ffmpeg` 访问 `http://localhost:9000` 出现 DNS 解析异常，可将 `MINIO_ENDPOINT` 设为 `http://127.0.0.1:9000`。
 
 #### 3. 启动中间件基础设施
 
@@ -220,6 +222,24 @@ docker compose --env-file .env down
 - 如需更换库名，先停写并备份，在新建的 `folio` 库中恢复数据和 `flyway_schema_history`，授予应用账号对应权限。核对迁移版本、行数与对象读写后再切换，保留原库用于回滚。
 - 浏览器首次打开旧视频时会迁移目标与模式草稿。Redis 任务事件频道已改为 `folio:task-events`，请同步升级所有实例。
 
+## 导入视频链接
+
+登录后，一次粘贴一个视频链接或含链接的分享文案。导入成功后，工作台打开已保存的 MP4，可以播放并提交分析目标。请选择有权下载和处理的内容。
+
+| 来源 | 支持的输入 |
+| :--- | :--- |
+| B 站 | BV / av 号、桌面和移动视频页、`b23.tv` 短链。保留 `p=2` 等分 P 参数 |
+| YouTube | `watch?v=`、`youtu.be`、Shorts、嵌入页和直播回放。不会批量导入播放列表 |
+| 抖音 | `/video/`、`modal_id` 弹窗、`v.douyin.com` 短链和分享页 |
+| 其他 | 公网 HTTP(S) 视频直链和 yt-dlp 能处理的单视频页。直链的签名参数需要保持有效 |
+
+- **本地运行**时先检查 `yt-dlp --version`、`ffmpeg -version`、`ffprobe -version` 和 `node --version`。`YTDLP_PATH` 指向可执行文件，`FFMPEG_DIR` 可指定含 ffmpeg 和 ffprobe 的目录。YouTube 使用 Node.js 22+ 和 [yt-dlp EJS](https://github.com/yt-dlp/yt-dlp/wiki/EJS)，建议使用官方发行包。Docker 后端镜像已包含这些工具。
+- **访问受限**时，可在 `.env` 设置 `YTDLP_COOKIES` 为服务端可读的 Netscape 格式文件路径。使用容器时须只读挂载文件并填写容器内路径。个人本地环境也可设置 `YTDLP_COOKIES_FROM_BROWSER`，文件优先。不要把个人浏览器会话开放给不受信任的用户。
+- **处理限制**为单个视频 2 GiB，每个后端实例同时处理两个链接。下载、探测和转码合计最多 30 分钟，含存储的请求超时为 35 分钟。暂不支持正在直播的内容，短链展开失败时可粘贴完整视频页。公网部署须为下载进程设置网络出口限制，阻止其通过后续重定向或域名解析访问内网。
+- **接口**沿用 `POST /media/upload-url`，使用 Bearer 登录令牌和表单字段 `url`。成功返回 `200` 和 `data.id` 等媒体摘要字段。失败时查看响应的 `message`。参数错误为 `400`，超限为 `413`，无法取得有效视频为 `422`，繁忙或限流为 `429`，工具不可用为 `503`，超时为 `504`。
+
+---
+
 ## MCP Server 接入（可选）
 
 后端集成 Spring AI MCP Server（Streamable HTTP，端点 `/mcp`），默认关闭。开启前在 `.env` 中配置：
@@ -245,14 +265,15 @@ MCP_USER_ID=<绑定查询的视频库用户 ID>
 仓库在 GitHub Actions CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）中自动执行以下测试与校验：
 
 ```bash
-# 后端单元测试（55 项）
-cd server && ./mvnw test
+# 从仓库根目录运行。未安装媒体工具时，可用 (cd server && ./mvnw test) 跳过媒体实测。
+# 媒体实测需要 Bash、yt-dlp、ffmpeg、ffprobe。素材在本地生成，不访问视频平台。
+(cd server && FOLIO_MEDIA_SMOKE=1 ./mvnw verify)
 
-# 前端单元测试与生产构建（28 项）
-cd client && npm test && npm run build
+# 前端单元测试与生产构建
+(cd client && npm ci && npm test && npm run build)
 
-# Chrome 扩展单元测试（54 项）
-cd extension && node --test
+# Chrome 扩展单元测试
+(cd extension && node --test)
 
 # 部署脚本与 Compose 配置校验
 bash -n scripts/dev-up.sh
@@ -286,8 +307,8 @@ FOliO/
 | 现象 | 排查方式 |
 | :--- | :--- |
 | 后端启动无法连接 MySQL / Redis | 运行 `docker compose --env-file .env ps` 确认容器处于 `healthy`，并核对 `.env` 密码 |
-| 静态版 `ffmpeg` 读取 MinIO 预签名链接失败 | 在 `.env` 设置 `MINIO_PUBLIC_ENDPOINT=http://127.0.0.1:9000` 避开静态 glibc DNS 解析问题 |
-| 在线视频（如 B 站）导入返回 HTTP 412 | 安装 `yt-dlp` 并在 `.env` 配置 `YTDLP_COOKIES`（Netscape 格式 cookie 文件） |
+| 静态版 `ffmpeg` 读取 MinIO 预签名链接失败 | 在 `.env` 设置 `MINIO_ENDPOINT=http://127.0.0.1:9000` 避开静态 glibc DNS 解析问题 |
+| 链接导入提示「源站限制访问」 | 核对视频权限、yt-dlp 版本和服务端 Cookie，详见[导入视频链接](#导入视频链接) |
 | AI 接口返回 401 或模型不可用 | 分别检查 LLM（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`）、ASR（`ASR_URL` / `ASR_API_KEY` / `ASR_MODEL`）与 Embedding（`EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_MODEL`），修改后重启后端 |
 | 前端请求报 `Invalid CORS request` | 确认前端访问来源已加入 `.env` 的 `CORS_ALLOWED_ORIGINS` |
 

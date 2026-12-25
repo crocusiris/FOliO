@@ -11,16 +11,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.file.Files;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
@@ -62,18 +54,6 @@ public class MediaService {
         this.telemetry = telemetry;
         this.vectorStore = vectorStore;
         this.videoContextService = videoContextService;
-    }
-
-    public String calculateMd5(MultipartFile file) throws IOException {
-        try (InputStream inputStream = file.getInputStream()) {
-            return calculateMd5(inputStream);
-        }
-    }
-
-    public String calculateMd5(File file) throws IOException {
-        try (InputStream inputStream = Files.newInputStream(file.toPath())) {
-            return calculateMd5(inputStream);
-        }
     }
 
     public void rememberContentHash(Long mediaId, String md5) {
@@ -207,6 +187,10 @@ public class MediaService {
         return minioUtils.readableSource(source);
     }
 
+    public String internalReadableSource(String source) {
+        return minioUtils.internalReadableSource(source);
+    }
+
     public String normalizeVideoFilename(String filename) {
         if (filename == null || filename.isBlank()) {
             throw new IllegalArgumentException("视频文件名不能为空");
@@ -230,24 +214,6 @@ public class MediaService {
             throw new SecurityException("无权访问该文件");
         }
         return mediaFile;
-    }
-
-    private String calculateMd5(InputStream inputStream) throws IOException {
-        MessageDigest digest = md5Digest();
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = inputStream.read(buffer)) != -1) {
-            digest.update(buffer, 0, read);
-        }
-        return HexFormat.of().formatHex(digest.digest());
-    }
-
-    private MessageDigest md5Digest() {
-        try {
-            return MessageDigest.getInstance("MD5");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("MD5 is not available", e);
-        }
     }
 
     private String userListKey(Long userId) {

@@ -12,6 +12,14 @@ import java.util.concurrent.ThreadPoolExecutor;
 @EnableAsync
 public class ThreadPoolConfig {
 
+    // 链接拉取与转码独立限并发，不排队占用请求或挤占分析线程。
+    @Bean("videoImportExecutor")
+    public ThreadPoolTaskExecutor videoImportExecutor() {
+        var imports = executor("Video-Import-", 2, 2, 0);
+        imports.setWaitForTasksToCompleteOnShutdown(false);
+        return imports;
+    }
+
     @Bean("aiTaskExecutor")
     public ThreadPoolTaskExecutor aiTaskExecutor() {
         return executor("AI-Thread-", 4, 8, 100);
@@ -51,7 +59,6 @@ public class ThreadPoolConfig {
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
-        executor.initialize();
         return executor;
     }
 }

@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { parseVideoLink } from './videoLink.js'
 import { apiRequest, captureAuthSession } from './api.js'
 import {
   forgetUploadProgress,
@@ -24,6 +25,7 @@ export function useMediaUpload({
   const uploadAbort = ref(null)
   const resumableFile = ref(null)
   const resumableChunks = ref({ done: 0, total: 0 })
+  let importAbort = null
   let uploadRequestVersion = 0
   let lastUploadProgress = {}
 
@@ -195,17 +197,14 @@ export function useMediaUpload({
       return
     }
 
-    let parsedUrl
-    try {
-      parsedUrl = new URL(normalizedUrl)
-    } catch {
-      parsedUrl = null
-    }
-    if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol)) {
-      showMessage('请输入以 http:// 或 https:// 开头的视频链接', true)
+    const parsedUrl = parseVideoLink(normalizedUrl)
+    if (!parsedUrl) {
+      showMessage('请粘贴一个有效的视频链接或 B 站 BV / av 号', true)
       return
     }
 
+    const controller = new AbortController()
+    importAbort = controller
     uploading.value = true
     const requestVersion = ++uploadRequestVersion
     const isCurrentSession = captureAuthSession()
@@ -219,15 +218,20 @@ export function useMediaUpload({
     }
 
     const formData = new FormData()
-    formData.append('url', normalizedUrl)
+    formData.append('url', parsedUrl.href)
 
     try {
       const res = await apiRequest('/media/upload-url', {
         method: 'POST',
-        body: formData
+        body: formData,
+        signal: controller.signal
       })
-      if (!res.ok) throw new Error(await res.text())
+      if (!res.ok) {
+        const detail = res.headers.get('content-type')?.includes('application/json') ? await res.text() : ''
+        throw new Error(detail || (res.status === 504 ? '请求超时，请检查视频库后重试' : '服务暂时不可用，请稍后重试'))
+      }
       const uploadedMedia = await res.json()
+      if (!uploadedMedia?.id) throw new Error('服务端没有返回视频 ID')
       if (!isCurrentUpload()) return
 
       showMessage('链接视频已导入')
@@ -236,19 +240,21 @@ export function useMediaUpload({
       if (!isCurrentUpload()) return
       onUploaded(uploadedMedia)
     } catch (error) {
-      console.error(error)
       if (!isCurrentUpload()) return
-      let errMsg = error.message
-      if (errMsg.includes('Unsupported URL')) errMsg = '暂不支持这个平台的链接'
-      showMessage(`链接解析失败：${errMsg}`, true)
+      showMessage('链接解析失败：' + error.message, true)
     } finally {
-      if (isCurrentUpload()) uploading.value = false
+      if (requestVersion === uploadRequestVersion) {
+        importAbort = null
+        uploading.value = false
+      }
     }
   }
 
   /** 退出登录或会话失效时调用：中止进行中的上传，丢弃所有异步回写。 */
   const reset = () => {
     uploadRequestVersion += 1
+    importAbort?.abort()
+    importAbort = null
     uploadAbort.value?.abort()
     uploadAbort.value = null
     uploading.value = false

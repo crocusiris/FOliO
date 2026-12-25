@@ -1,28 +1,19 @@
-/**
- * 把输入文本规整成绝对 URL；无法解析返回 null。
- * 已带 http/https 前缀的按原样解析；否则尝试补 https://。
- * 主机名必须包含点（或为 localhost），避免把裸文本误当成主机名。
- */
+/** 自动抓取和时间戳定位只解析完整地址，手动分享文案由 normalizeHttpUrl 提取。 */
 function toUrl(raw) {
   const text = String(raw || '').trim()
-  if (!text) return null
-  const candidates = [text]
-  if (!/^https?:\/\//i.test(text)) candidates.push(`https://${text}`)
-  for (const candidate of candidates) {
-    try {
-      const url = new URL(candidate)
-      const isHttp = url.protocol === 'http:' || url.protocol === 'https:'
-      const looksLikeHost = url.hostname.includes('.') || url.hostname === 'localhost'
-      if (isHttp && looksLikeHost) return url
-    } catch {
-      // 换下一个候选继续尝试。
-    }
+  if (!text || text.length > 8192 || text.includes('\\')) return null
+  try {
+    const url = new URL(text.includes('://') ? text : 'https://' + text)
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname.includes('.') ||
+        url.username || url.password) return null
+    return url
+  } catch {
+    return null
   }
-  return null
 }
 
-const BILI_HOST = /(?:^|\.)(?:bilibili\.com|b23\.tv)$/
-const YOUTUBE_HOST = /(?:^|\.)youtube\.com$/
+const BILI_HOST = /^(?:(?:www\.|m\.)?bilibili\.com|b23\.tv)$/
+const YOUTUBE_HOST = /^(?:(?:www\.|m\.|music\.)?youtube\.com|www\.youtube-nocookie\.com)$/
 
 /**
  * 严格识别「当前标签页是否是可提交给后端 yt-dlp 的视频页」。
@@ -33,21 +24,15 @@ export function parseVideoUrl(rawUrl) {
   const url = toUrl(rawUrl)
   if (!url) return { ok: false }
 
-  if (BILI_HOST.test(url.hostname)) {
-    // b23.tv 是 B 站短链，任意路径都指向视频，直接放行。
-    if (url.hostname.endsWith('b23.tv')) return { ok: true, url: url.href }
-    if (url.pathname.startsWith('/video/')) return { ok: true, url: url.href }
-    return { ok: false }
+  if (url.hostname === 'b23.tv' || url.hostname === 'v.douyin.com') {
+    return /^\/[\w-]+\/?$/.test(url.pathname) ? { ok: true, url: url.href } : { ok: false }
   }
-  if (YOUTUBE_HOST.test(url.hostname)) {
-    if (url.pathname === '/watch' && url.searchParams.get('v')) return { ok: true, url: url.href }
-    if (/^\/(shorts|live|embed)\/[\w-]+/.test(url.pathname)) return { ok: true, url: url.href }
-    return { ok: false }
+  if (/^(www\.)?douyin\.com$/.test(url.hostname)) {
+    const ids = url.searchParams.getAll('modal_id')
+    const valid = /^\/video\/\d{1,24}\/?$/.test(url.pathname) || (ids.length === 1 && /^\d{1,24}$/.test(ids[0]))
+    return valid ? { ok: true, url: url.href } : { ok: false }
   }
-  if (url.hostname === 'youtu.be' && /^\/[\w-]+/.test(url.pathname)) {
-    return { ok: true, url: url.href }
-  }
-  return { ok: false }
+  return identity(url) ? { ok: true, url: url.href } : { ok: false }
 }
 
 /**
@@ -60,7 +45,13 @@ export function isValidHttpUrl(rawUrl) {
 
 /** 校验与提交使用同一个规范化结果，避免无协议链接通过校验后仍以原文提交。 */
 export function normalizeHttpUrl(rawUrl) {
-  return toUrl(rawUrl)?.href ?? null
+  let text = String(rawUrl || '').trim()
+  if (text.length > 8192) return null
+  if (/^(BV[a-z0-9]{10}|av\d+)$/i.test(text)) text = 'https://www.bilibili.com/video/' + text
+  const links = text.match(/https?:\/\/[^\s<>"“”【】。，！？；、（）]+/gi)
+  if (links?.length > 1) return null
+  if (links && links[0] !== text) text = links[0].replace(/[.,;!?)\]》]+$/, '')
+  return toUrl(text)?.href ?? null
 }
 
 /**
@@ -70,25 +61,30 @@ export function normalizeHttpUrl(rawUrl) {
  */
 export function videoKey(rawUrl) {
   const url = toUrl(rawUrl)
-  if (!url) return null
+  return url ? identity(url) : null
+}
 
+function identity(url) {
   if (BILI_HOST.test(url.hostname)) {
     if (url.hostname.endsWith('b23.tv')) return null
-    const match = /^\/video\/((?:BV[\w]+)|(?:av\d+))\/?$/i.exec(url.pathname)
-    const part = Number(url.searchParams.get('p') || 1)
-    if (!match || !Number.isSafeInteger(part) || part < 1) return null
+    const match = /^\/video\/(BV[a-z0-9]{10}|av\d+)\/?$/i.exec(url.pathname)
+    const parts = url.searchParams.getAll('p')
+    if (parts.length > 1 || (parts.length && !/^[1-9][0-9]{0,8}$/.test(parts[0]))) return null
+    const part = Number(parts[0] || 1)
+    if (!match) return null
     // BV 编码大小写敏感，且分 P 对应不同视频内容；只忽略追踪/时间参数。
     const id = match[1].slice(0, 2).toLowerCase() + match[1].slice(2)
     return `bilibili:${id}:p${part}`
   }
   if (YOUTUBE_HOST.test(url.hostname)) {
+    if (url.searchParams.getAll('v').length > 1) return null
     const id = url.pathname === '/watch'
       ? url.searchParams.get('v')
       : /^\/(?:shorts|live|embed)\/([\w-]+)\/?$/.exec(url.pathname)?.[1]
-    return id ? `youtube:${id}` : null
+    return id && /^[\w-]{11}$/.test(id) ? `youtube:${id}` : null
   }
   if (url.hostname === 'youtu.be') {
-    const id = /^\/([\w-]+)/.exec(url.pathname)?.[1]
+    const id = /^\/([\w-]{11})\/?$/.exec(url.pathname)?.[1]
     return id ? `youtube:${id}` : null
   }
   return null

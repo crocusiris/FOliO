@@ -5,21 +5,21 @@
 ## 功能范围
 
 - 登录（账号请在网页端 `http://localhost:5173` 注册）
-- 一键抓取当前标签页的视频链接（B 站视频页、B 站短链 `b23.tv`、YouTube `watch`/`shorts`/`live`/`embed`、`youtu.be`），识别不了时手动粘贴兜底（任何 http/https 链接，后端 yt-dlp 决定是否支持）
+- 一键抓取当前标签页的视频链接（B 站视频页、B 站短链 `b23.tv`、YouTube `watch`/`shorts`/`live`/`embed`、`youtu.be`、抖音视频页、弹窗和 `v.douyin.com` 短链）。手动输入还支持 B 站 BV / av 号和带一个视频链接的分享文案
 - 分析目标 + 模式（`AUTO` 先调 `/analysis/route` 让 AI 识别意图，失败回退通用模式）
 - SSE 实时阶段进度（解析语音与画面 → 检索证据 → 拆解任务 → 生成结果 → 核验），阶段以时间线呈现四态
 - 结果结构化渲染：结论/证据/建议等章节按卡片排版，「结果提示」单独做成警示条
-- 结果里的 `[00:30]` 时间戳可点击，跳转当前标签页到视频对应位置（支持 B 站完整视频页与 YouTube；`b23.tv` 短链无法在本地还原视频 ID，只用于提交分析）
+- 结果里的 `[00:30]` 时间戳可点击，跳转当前标签页到视频对应位置（支持 B 站完整视频页与 YouTube；短链和抖音仅支持提交分析）
 - 401 自动回到登录态；SSE 断线指数退避重连最多 3 次
 
-暂不支持：网页端分片上传本地文件、追问、`b23.tv` 短链时间戳跳转、表格与嵌套列表的 Markdown 渲染。
+暂不支持：网页端分片上传本地文件、追问、短链和抖音时间戳跳转、表格与嵌套列表的 Markdown 渲染。
 
 ## 加载扩展
 
 1. 使用 Chrome 114 或更高版本，打开 `chrome://extensions`，右上角开启「开发者模式」
 2. 点「加载已解压的扩展程序」，选择本 `extension/` 目录
 3. 确保后端已启动（`./scripts/dev-up.sh` 后 `server/` 里 `./mvnw spring-boot:run`，健康检查 `curl http://localhost:9090/health`）
-4. 在 B 站/YouTube 视频页点工具栏里的 FOliO 图标，侧边栏会自动预填链接
+4. 在 B 站、YouTube 或抖音视频页点工具栏里的 FOliO 图标，侧边栏会自动预填链接
 
 ## 配置
 
@@ -28,7 +28,7 @@
 | 后端地址 | `lib/config.js` 的 `API_BASE`（默认 `http://127.0.0.1:9090`，改完在 `chrome://extensions` 点「重新加载」） |
 | 新增站点识别 | `lib/urlParser.js` |
 
-`host_permissions` 已放行 `http://127.0.0.1:9090/*`，扩展页面请求直接绕过 CORS，后端无需改动。后端换端口/域名时同步更新 manifest.json 的 `host_permissions`。
+`host_permissions` 已放行 `http://127.0.0.1:9090/*`（浏览器侧跳过预检），但 Chrome 仍会在 `POST` 请求中携带 `Origin: chrome-extension://<扩展ID>`；请从 `chrome://extensions` 复制扩展 ID，将其追加到服务端 `.env` 的 `CORS_ALLOWED_ORIGINS`（例如 `http://localhost:5173,http://127.0.0.1:5173,chrome-extension://<扩展ID>`）并重启后端。后端换端口/域名时同步更新 manifest.json 的 `host_permissions`。
 
 ## 目录结构
 

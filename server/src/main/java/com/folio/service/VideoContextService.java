@@ -204,7 +204,7 @@ public class VideoContextService {
                 log.warn("video_context_localize_failed_fallback_presigned path={}", videoPath, e);
             }
         }
-        return minioUtils.readableSource(videoPath);
+        return minioUtils.internalReadableSource(videoPath);
     }
 
     private void deleteEvidenceFrames(List<String> frames) {

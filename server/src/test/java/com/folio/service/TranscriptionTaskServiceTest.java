@@ -63,7 +63,7 @@ class TranscriptionTaskServiceTest {
         oldSnapshot.setFilename("old-name.mp4");
         oldSnapshot.setFilePath("source");
         when(mapper.selectById(7L)).thenReturn(oldSnapshot);
-        when(media.readableSource("source")).thenReturn("readable");
+        when(media.internalReadableSource("source")).thenReturn("readable");
         when(transcriber.transcribe("readable")).thenReturn("new transcript");
         when(mapper.updateById(any(MediaFile.class))).thenReturn(1);
 

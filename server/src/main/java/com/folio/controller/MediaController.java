@@ -1,12 +1,16 @@
 package com.folio.controller;
 
+import com.folio.common.ErrorCode;
 import com.folio.common.Result;
 import com.folio.dto.MediaSummary;
 import com.folio.entity.MediaFile;
+import com.folio.exception.BusinessException;
 import com.folio.service.AuthService;
 import com.folio.service.ChunkUploadService;
 import com.folio.service.MediaIngestService;
 import com.folio.service.MediaService;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,8 +18,10 @@ import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 
@@ -26,13 +32,16 @@ public class MediaController {
     private final ChunkUploadService chunkUploadService;
     private final MediaIngestService mediaIngestService;
     private final MediaService mediaService;
+    private final AsyncTaskExecutor importExecutor;
 
     public MediaController(ChunkUploadService chunkUploadService,
                            MediaIngestService mediaIngestService,
-                           MediaService mediaService) {
+                           MediaService mediaService,
+                           @Qualifier("videoImportExecutor") AsyncTaskExecutor importExecutor) {
         this.chunkUploadService = chunkUploadService;
         this.mediaIngestService = mediaIngestService;
         this.mediaService = mediaService;
+        this.importExecutor = importExecutor;
     }
 
     // 说明：下列方法上的 throws 源于 service 层声明了受检异常（throws Exception/IOException）。
@@ -76,9 +85,23 @@ public class MediaController {
     }
 
     @PostMapping("/upload-url")
-    public Result<MediaSummary> uploadUrl(@RequestParam("url") String url,
-                                          @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) throws Exception {
-        return Result.ok(MediaSummary.from(mediaIngestService.ingestUrl(url, userId)));
+    public DeferredResult<Result<MediaSummary>> uploadUrl(
+            @RequestParam("url") String url,
+            @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+        DeferredResult<Result<MediaSummary>> task = new DeferredResult<>(Duration.ofMinutes(35).toMillis());
+        var worker = importExecutor.submit(() -> {
+            try {
+                task.setResult(Result.ok(MediaSummary.from(mediaIngestService.ingestUrl(url, userId))));
+            } catch (Exception e) {
+                task.setErrorResult(e);
+            }
+        });
+        task.onTimeout(() -> {
+            task.setErrorResult(new BusinessException(ErrorCode.GATEWAY_TIMEOUT, "视频导入超时，请检查视频库后重试"));
+            worker.cancel(true);
+        });
+        task.onError(error -> worker.cancel(true));
+        return task;
     }
 
     @GetMapping("/list")

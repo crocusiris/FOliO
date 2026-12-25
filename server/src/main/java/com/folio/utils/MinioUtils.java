@@ -11,7 +11,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import org.springframework.web.multipart.MultipartFile;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -28,6 +27,7 @@ public class MinioUtils {
     private static final Logger log = LoggerFactory.getLogger(MinioUtils.class);
 
     private final MinioClient minioClient;
+    private final MinioClient internalPresignClient;
     private final MinioClient presignClient;
     private final String bucketName;
     private final String endpoint;
@@ -42,36 +42,24 @@ public class MinioUtils {
         this.bucketName = bucketName;
         this.endpoint = endpoint.replaceAll("/+$", "");
         String browserEndpoint = publicEndpoint == null ? "" : publicEndpoint.replaceAll("/+$", "");
-        // 预签名地址的签名包含 Host，不能签完再改主机名；后端在容器里用内部主机名访问 MinIO 时，
-        // 要用浏览器可达的地址单独签名。固定 region 让签名不触发网络请求。
+        boolean hasCredentials = accessKey != null && !accessKey.isEmpty()
+                && secretKey != null && !secretKey.isEmpty();
+        // 服务端内部工具（如容器内 ffmpeg）只能访问内部 endpoint，浏览器播放则用 public-endpoint；
+        // 预签名包含 Host，不能签完再替换主机名。固定 region 让签名不触发网络请求。
+        this.internalPresignClient = hasCredentials
+                ? buildPresignClient(this.endpoint, accessKey, secretKey)
+                : minioClient;
         this.presignClient = browserEndpoint.isEmpty() || browserEndpoint.equals(this.endpoint)
-                ? minioClient
-                : MinioClient.builder()
-                        .endpoint(browserEndpoint)
-                        .credentials(accessKey, secretKey)
-                        .region("us-east-1")
-                        .build();
+                ? this.internalPresignClient
+                : buildPresignClient(browserEndpoint, accessKey, secretKey);
     }
 
-    public String uploadFile(MultipartFile file) throws Exception {
-        if (file == null || file.isEmpty()) throw new IllegalArgumentException("file is empty");
-        String objectName = UUID.randomUUID() + fileSuffix(file.getOriginalFilename());
-        String contentType = file.getContentType() == null
-                ? "application/octet-stream"
-                : file.getContentType();
-        try (InputStream inputStream = file.getInputStream()) {
-            minioClient.putObject(PutObjectArgs.builder()
-                    .bucket(bucketName)
-                    .object(objectName)
-                    .stream(inputStream, file.getSize(), -1)
-                    .contentType(contentType)
-                    .build());
-        }
-        return objectUrl(objectName);
-    }
-
-    public String uploadLocalFile(File file) throws Exception {
-        return uploadLocalFile(file, file.getName());
+    private static MinioClient buildPresignClient(String targetEndpoint, String accessKey, String secretKey) {
+        return MinioClient.builder()
+                .endpoint(targetEndpoint)
+                .credentials(accessKey, secretKey)
+                .region("us-east-1")
+                .build();
     }
 
     public String uploadLocalFile(File file, String originalFilename) throws Exception {
@@ -201,10 +189,20 @@ public class MinioUtils {
         }
     }
 
+    /** 生成浏览器可访问的预签名播放地址（使用 minio.public-endpoint）。 */
     public String readableSource(String source) {
+        return presign(presignClient, source);
+    }
+
+    /** 生成服务端内部进程（如容器内 ffmpeg）可访问的预签名地址（使用 minio.endpoint）。 */
+    public String internalReadableSource(String source) {
+        return presign(internalPresignClient, source);
+    }
+
+    private String presign(MinioClient signer, String source) {
         if (source == null || !source.startsWith(endpoint + "/" + bucketName + "/")) return source;
         try {
-            return presignClient.getPresignedObjectUrl(GetPresignedObjectUrlArgs.builder()
+            return signer.getPresignedObjectUrl(GetPresignedObjectUrlArgs.builder()
                     .method(Method.GET)
                     .bucket(bucketName)
                     .object(objectName(source))

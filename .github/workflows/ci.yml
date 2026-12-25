@@ -23,7 +23,16 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - run: ./mvnw test
+      - name: Install media test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python3 -m venv "$RUNNER_TEMP/folio-media"
+          "$RUNNER_TEMP/folio-media/bin/pip" install yt-dlp==2026.3.17
+          echo "$RUNNER_TEMP/folio-media/bin" >> "$GITHUB_PATH"
+      - run: ./mvnw verify
+        env:
+          FOLIO_MEDIA_SMOKE: "1"
 
   frontend:
     runs-on: ubuntu-latest

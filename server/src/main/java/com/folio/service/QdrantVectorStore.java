@@ -111,11 +111,14 @@ public class QdrantVectorStore {
 
     public void deleteMedia(Long mediaId) {
         if (!enabled) return;
-        try {
-            execute(new Request.Builder()
-                    .url(baseUrl + "/collections/" + collection + "/points/delete?wait=true")
-                    .post(jsonBody(Map.of("filter", mediaFilter(mediaId)))));
-        } catch (RuntimeException e) {
+        Request request = withApiKey(new Request.Builder()
+                .url(baseUrl + "/collections/" + collection + "/points/delete?wait=true")
+                .post(jsonBody(Map.of("filter", mediaFilter(mediaId))))).build();
+        try (Response response = client.newCall(request).execute()) {
+            if (response.isSuccessful() || response.code() == 404) return;
+            String body = response.body() == null ? "" : response.body().string();
+            log.warn("qdrant_media_cleanup_failed mediaId={} status={} body={}", mediaId, response.code(), body);
+        } catch (Exception e) {
             log.warn("qdrant_media_cleanup_failed mediaId={}", mediaId, e);
         }
     }

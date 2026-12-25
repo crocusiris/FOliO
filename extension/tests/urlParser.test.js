@@ -120,3 +120,31 @@ test('withTimestamp 覆盖已有的 t 参数而非追加', () => {
 test('withTimestamp 无法解析时返回 null', () => {
   assert.equal(withTimestamp('随便一段文字', 30), null)
 })
+
+test('粘贴分享文案时只提交单个地址，保留分 P 和签名', () => {
+  assert.equal(normalizeHttpUrl('【课程】https://m.bilibili.com/video/BV1xx411c7mD?p=2。'),
+    'https://m.bilibili.com/video/BV1xx411c7mD?p=2')
+  assert.equal(normalizeHttpUrl('分享 https://v.douyin.com/Ab-cD/ 看视频'), 'https://v.douyin.com/Ab-cD/')
+  assert.equal(normalizeHttpUrl('BV1xx411c7mD'), 'https://www.bilibili.com/video/BV1xx411c7mD')
+  assert.equal(normalizeHttpUrl('https://cdn.test/v?token=a%2Fb+c!'), 'https://cdn.test/v?token=a%2Fb+c!')
+  assert.equal(normalizeHttpUrl('https://a.test/ https://b.test/'), null)
+  assert.equal(normalizeHttpUrl('https://user:secret@example.com/v'), null)
+})
+
+test('自动识别拒绝空短链、歧义分 P 和无效视频编号', () => {
+  for (const link of ['b23.tv/', 'bilibili.com/video/', 'bilibili.com/video/av12?p=1&p=2',
+    'bilibili.com/video/av123?p=1.5', 'youtu.be/bad', 'youtube.com/watch?v=abc&v=def']) {
+    assert.equal(parseVideoUrl(link).ok, false)
+    assert.equal(videoKey(link), null)
+  }
+  assert.ok(isSameVideo('www.youtube-nocookie.com/embed/dQw4w9WgXcQ', 'youtu.be/dQw4w9WgXcQ'))
+})
+
+test('自动抓取抖音视频、弹窗和短链，排除用户主页和不支持的时间跳转', () => {
+  for (const link of ['www.douyin.com/video/123456', 'www.douyin.com/user/abc?modal_id=123456', 'v.douyin.com/ab_cd/']) {
+    assert.equal(parseVideoUrl(link).ok, true)
+    assert.equal(videoKey(link), null)
+  }
+  assert.equal(parseVideoUrl('www.douyin.com/user/abc').ok, false)
+  assert.equal(parseVideoUrl('v.douyin.com/').ok, false)
+})

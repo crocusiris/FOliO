@@ -22,6 +22,7 @@ public class WebConfig implements WebMvcConfigurer {
         this.allowedOrigins = Arrays.stream(allowedOrigins.split(","))
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
+                .distinct()
                 .toArray(String[]::new);
     }
 

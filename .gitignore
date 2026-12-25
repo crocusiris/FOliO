@@ -11,6 +11,8 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+cookies.txt
+*.cookies.txt
 
 # Build artifacts & dependencies
 server/target/

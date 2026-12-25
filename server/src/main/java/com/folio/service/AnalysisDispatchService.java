@@ -11,7 +11,6 @@ import com.folio.exception.BusinessException;
 import com.folio.utils.AnalysisTaskKeys;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.redisson.api.RRateLimiter;
-import org.redisson.api.RateIntervalUnit;
 import org.redisson.api.RateType;
 import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
@@ -66,7 +65,6 @@ public class AnalysisDispatchService {
         String action = revision == null
                 ? AnalysisTaskMsg.START_ANALYSIS
                 : AnalysisTaskMsg.REVISE_ANALYSIS;
-        String contentHash = revision == null ? contentHash(mediaId) : "media-" + mediaId;
         String goalDigest = AnalysisTaskKeys.goalDigest(goal, resolvedMode);
         String activeKey = AnalysisTaskKeys.active(AnalysisTaskKeys.mediaScope(mediaId), goalDigest);
         Boolean accepted = redisTemplate.opsForValue().setIfAbsent(
@@ -80,6 +78,7 @@ public class AnalysisDispatchService {
             }
             // 旧结果先留着。消费者真正接手后再切 Checkpoint，MQ 投递失败时用户还有结果可看。
             if (revision != null) aiService.stageRevision(revision, resolvedMode);
+            String contentHash = revision == null ? contentHash(mediaFile) : AnalysisTaskKeys.mediaScope(mediaId);
             rocketMQTemplate.convertAndSend(
                     analysisTopic,
                     new AnalysisTaskMsg(mediaId, action, contentHash, goal, resolvedMode.name()));
@@ -129,18 +128,20 @@ public class AnalysisDispatchService {
 
     private boolean tryAcquireQuota(Long userId) {
         RRateLimiter userLimiter = redissonClient.getRateLimiter("limit:ai:user:" + userId);
-        userLimiter.trySetRate(RateType.OVERALL, USER_REQUESTS_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
+        userLimiter.trySetRate(RateType.OVERALL, USER_REQUESTS_PER_MINUTE, Duration.ofMinutes(1));
         if (!userLimiter.tryAcquire()) return false;
 
         RRateLimiter globalLimiter = redissonClient.getRateLimiter("limit:ai:global");
         globalLimiter.trySetRate(
-                RateType.OVERALL, GLOBAL_REQUESTS_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
+                RateType.OVERALL, GLOBAL_REQUESTS_PER_MINUTE, Duration.ofMinutes(1));
         return globalLimiter.tryAcquire();
     }
 
-    private String contentHash(Long mediaId) {
-        return AnalysisTaskKeys.normalizeContentHash(
-                mediaId, mediaService.contentHash(mediaId));
+    private String contentHash(MediaFile mediaFile) {
+        // 鉴权时已查过完整媒体记录，只有缺少指纹的旧记录需要回查缓存。
+        String hash = mediaFile.getContentHash();
+        if (hash == null || hash.isBlank()) hash = mediaService.contentHash(mediaFile.getId());
+        return AnalysisTaskKeys.normalizeContentHash(mediaFile.getId(), hash);
     }
 
     public enum SubmissionResult {

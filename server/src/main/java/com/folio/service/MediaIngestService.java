@@ -2,26 +2,26 @@ package com.folio.service;
 
 import com.folio.entity.MediaFile;
 import com.folio.utils.MinioUtils;
+import com.folio.utils.VideoDownload;
 import com.folio.utils.YtDlpUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.UUID;
 
 @Service
 public class MediaIngestService {
-
-    private static final Logger log = LoggerFactory.getLogger(MediaIngestService.class);
-
     private final MinioUtils minioUtils;
     private final YtDlpUtils ytDlpUtils;
     private final MediaService mediaService;
 
-    public MediaIngestService(MinioUtils minioUtils,
-                              YtDlpUtils ytDlpUtils,
-                              MediaService mediaService) {
+    public MediaIngestService(MinioUtils minioUtils, YtDlpUtils ytDlpUtils, MediaService mediaService) {
         this.minioUtils = minioUtils;
         this.ytDlpUtils = ytDlpUtils;
         this.mediaService = mediaService;
@@ -29,27 +29,25 @@ public class MediaIngestService {
 
     public MediaFile ingestFile(MultipartFile file, Long userId) throws Exception {
         if (file == null || file.isEmpty()) throw new IllegalArgumentException("上传文件不能为空");
-
-        String filename = mediaService.normalizeVideoFilename(file.getOriginalFilename());
-        String md5 = mediaService.calculateMd5(file);
-        String fileUrl = minioUtils.uploadFile(file);
-        return mediaService.saveUploadedMedia(filename, fileUrl, userId, md5);
+        String name = mediaService.normalizeVideoFilename(file.getOriginalFilename());
+        String type = file.getContentType() == null ? "application/octet-stream" : file.getContentType();
+        try (InputStream input = file.getInputStream()) {
+            return store(name, input, file.getSize(), type, userId);
+        }
     }
 
     public MediaFile ingestUrl(String url, Long userId) throws Exception {
-        if (url == null || url.isBlank()) throw new IllegalArgumentException("视频链接不能为空");
-
-        File tempFile = null;
-        try {
-            tempFile = ytDlpUtils.downloadVideo(url);
-            String md5 = mediaService.calculateMd5(tempFile);
-            String fileUrl = minioUtils.uploadLocalFile(tempFile);
-            return mediaService.saveUploadedMedia("WEB_" + tempFile.getName(), fileUrl, userId, md5);
-        } finally {
-            // 这份文件只是搬运工，进了 MinIO 就别继续占着本地磁盘了。
-            if (tempFile != null && tempFile.exists() && !tempFile.delete()) {
-                log.warn("temporary_video_cleanup_failed path={}", tempFile.getAbsolutePath());
-            }
+        try (VideoDownload download = ytDlpUtils.downloadVideo(url);
+             InputStream input = Files.newInputStream(download.video())) {
+            return store(download.filename(), input, Files.size(download.video()), "video/mp4", userId);
         }
+    }
+
+    // MinIO 在 putObject 返回前消费输入流，同步计算已有的内容指纹，避免再次从磁盘读取整段视频。
+    private MediaFile store(String name, InputStream input, long size, String type, Long userId) throws Exception {
+        String suffix = name.substring(name.lastIndexOf('.')).toLowerCase(Locale.ROOT);
+        MessageDigest digest = MessageDigest.getInstance("MD5");
+        String url = minioUtils.uploadObject(UUID.randomUUID() + suffix, new DigestInputStream(input, digest), size, type);
+        return mediaService.saveUploadedMedia(name, url, userId, HexFormat.of().formatHex(digest.digest()));
     }
 }

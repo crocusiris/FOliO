@@ -20,7 +20,7 @@ public class AudioExportService {
     }
 
     public Path exportMp3(MediaFile mediaFile) {
-        String inputPath = mediaService.readableSource(mediaFile.getFilePath());
+        String inputPath = mediaService.internalReadableSource(mediaFile.getFilePath());
         if (inputPath == null || inputPath.isBlank()
                 || (!inputPath.startsWith("http") && !Files.isRegularFile(Path.of(inputPath)))) {
             throw new NoSuchElementException("视频源文件不存在");

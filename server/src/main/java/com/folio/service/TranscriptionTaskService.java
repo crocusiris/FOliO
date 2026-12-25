@@ -54,7 +54,7 @@ public class TranscriptionTaskService {
             taskEventService.publishTranscription(mediaId,
                     TaskStatus.of(TaskStatus.State.PROCESSING, "正在识别视频语音"), TaskStage.ASR);
             String transcript = videoTranscriptionService.transcribe(
-                    mediaService.readableSource(mediaFile.getFilePath()));
+                    mediaService.internalReadableSource(mediaFile.getFilePath()));
             MediaFile update = new MediaFile();
             update.setId(mediaId);
             update.setTranscriptText(transcript);

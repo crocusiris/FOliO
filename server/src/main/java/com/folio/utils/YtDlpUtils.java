@@ -1,192 +1,146 @@
 package com.folio.utils;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.folio.common.ErrorCode;
+import com.folio.exception.BusinessException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.io.File;
-import java.net.InetAddress;
+import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 @Component
 public class YtDlpUtils {
-
     private static final Logger log = LoggerFactory.getLogger(YtDlpUtils.class);
-
-    /** yt-dlp 的进度行，形如 {@code [download]  58.1% of   11.17MiB at  164KiB/s ETA 00:29}。 */
-    private static final Pattern DOWNLOAD_PROGRESS = Pattern.compile("^\\[download]\\s+[\\d.]+% of ");
-
+    private static final String FORMATS = "bv*[vcodec^=avc1][height<=1080][fps<=30]+ba[acodec^=mp4a]"
+            + "/bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[vcodec^=avc1][height<=1080]"
+            + "/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b/bv";
+    private static final List<String> INPUT_OPTIONS = List.of("-v", "error", "-protocol_whitelist", "file",
+            "-format_whitelist", "mov,matroska,webm,flv,mpegts,avi,mpeg");
     private final String ytDlpPath;
     private final String ffmpegDir;
     private final String cookiesFile;
     private final String cookiesFromBrowser;
+    private final VideoLinkResolver links;
+    private final ObjectMapper mapper;
 
     public YtDlpUtils(@Value("${tool.ytdlp.path}") String ytDlpPath,
                       @Value("${tool.ffmpeg.dir}") String ffmpegDir,
                       @Value("${tool.ytdlp.cookies:}") String cookiesFile,
-                      @Value("${tool.ytdlp.cookies-from-browser:}") String cookiesFromBrowser) {
-        this.ytDlpPath = ytDlpPath;
-        this.ffmpegDir = ffmpegDir;
+                      @Value("${tool.ytdlp.cookies-from-browser:}") String cookiesFromBrowser,
+                      VideoLinkResolver links, ObjectMapper mapper) {
+        // 子进程在独立目录运行，配置的相对路径要先在应用目录下解析。裸命令仍按 PATH 查找。
+        Path executable = Path.of(ytDlpPath);
+        this.ytDlpPath = executable.getParent() == null ? ytDlpPath : executable.toAbsolutePath().toString();
+        this.ffmpegDir = ffmpegDir.isBlank() ? "" : Path.of(ffmpegDir).toAbsolutePath().toString();
         this.cookiesFile = cookiesFile;
         this.cookiesFromBrowser = cookiesFromBrowser;
+        this.links = links;
+        this.mapper = mapper;
     }
 
-    public File downloadVideo(String url) throws Exception {
-        validatePublicHttpUrl(url);
-        Path outputPath = Path.of(System.getProperty("java.io.tmpdir"), UUID.randomUUID() + ".mp4");
-        Path logPath = Files.createTempFile("yt-dlp-", ".log");
-        List<String> command = new ArrayList<>();
-        command.add(ytDlpPath);
-        command.add("--no-playlist");
-        command.add("--socket-timeout");
-        command.add("30");
-        command.add("--retries");
-        command.add("10");
-        // 分片重试单独设：默认继承 --retries，但分段下载（HLS/DASH）的失败模式是
-        // 单分片反复断连，与整文件重试不是一回事，显式给足次数更稳。
-        command.add("--fragment-retries");
-        command.add("10");
-        command.add("--max-filesize");
-        command.add("2048M");
-        // 优先选广泛兼容的 H.264/AVC + AAC 组合：仅把 AV1 文件换个 MP4 容器，
-        // 在部分 macOS 与硬件组合的 Safari 上仍然放不出来。
-        //
-        // 分辨率与帧率分层降级：分析链路只用关键帧和音轨，4K 60帧对结果没有任何增益，
-        // 却让体积涨近十倍，进而被站点限速掐断连接（实测 B 站 4K 源 386MB，传 25MB 即断）。
-        // 因此依次尝试「≤1080p 且 ≤30fps → ≤1080p → 原行为」，保证源没有低规格档时仍可下载。
-        command.add("-f");
-        command.add("bv*[vcodec^=avc1][ext=mp4][height<=1080][fps<=30]+ba[acodec^=mp4a][ext=m4a]"
-                + "/bv*[vcodec^=avc1][ext=mp4][height<=1080]+ba[acodec^=mp4a][ext=m4a]"
-                + "/b[vcodec^=avc1][ext=mp4][height<=1080]"
-                + "/bv*[vcodec^=avc1][ext=mp4]+ba[acodec^=mp4a][ext=m4a]"
-                + "/b[vcodec^=avc1][ext=mp4]");
-        command.add("--merge-output-format");
-        command.add("mp4");
-        command.add("--recode-video");
-        command.add("mp4");
-        if (ffmpegDir != null && !ffmpegDir.isBlank()) {
-            command.add("--ffmpeg-location");
-            command.add(ffmpegDir);
-        }
-        appendCookieArgs(command);
-        command.add("-o");
-        command.add(outputPath.toString());
-        command.add(url);
-
-        Process process = null;
+    public VideoDownload downloadVideo(String input) throws IOException {
+        URI uri = links.resolve(input);
+        VideoDownload job = new VideoDownload(Duration.ofMinutes(30));
         try {
-            process = new ProcessBuilder(command)
-                    .redirectErrorStream(true)
-                    .redirectOutput(logPath.toFile())
-                    .start();
-            if (!process.waitFor(30, TimeUnit.MINUTES)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("视频链接下载超时");
-            }
-            if (process.exitValue() != 0 || !Files.isRegularFile(outputPath)) {
-                String logs = Files.readString(logPath);
-                throw new IllegalStateException("yt-dlp 下载失败: " + recentLogs(logs));
-            }
-            log.info("url_video_downloaded host={} bytes={}", URI.create(url).getHost(), Files.size(outputPath));
-            return outputPath.toFile();
-        } catch (Exception e) {
-            Files.deleteIfExists(outputPath);
+            job.run(command(uri, job), "yt-dlp", null);
+            Path result = job.path("result.json");
+            if (!Files.exists(result)) throw VideoDownload.downloadFailure(job.path("diagnostics.log"));
+            JsonNode metadata = readJson(result);
+            String ext = metadata.path("ext").asText();
+            if (!ext.matches("[A-Za-z0-9]{1,10}")) throw VideoDownload.invalidVideo();
+            Path source = job.path("source." + ext);
+            job.validateFile(source);
+            Path video = playableVideo(job, source);
+            job.complete(video, metadata.path("title").asText(uri.getHost()));
+            log.info("url_video_downloaded host={} bytes={} converted={}", uri.getHost(), Files.size(video), !video.equals(source));
+            return job;
+        } catch (IOException | RuntimeException e) {
+            job.close();
             throw e;
-        } finally {
-            Files.deleteIfExists(logPath);
-            if (process != null && process.isAlive()) process.destroyForcibly();
         }
     }
 
-    /**
-     * 部分站点（实测 B 站）对缺少登录态的请求直接返回 HTTP 412 风控页，
-     * 仅靠 User-Agent 或手工构造的 buvid3 都绕不过，必须带真实浏览器会话 cookie。
-     * 两种来源互斥，显式 cookie 文件优先：服务端用它更可控，也不依赖运行时能否访问浏览器 cookie 存储
-     * （macOS 上读取浏览器 cookie 需要钥匙串授权，无人值守时会失败）。
-     */
-    private void appendCookieArgs(List<String> command) {
-        if (cookiesFile != null && !cookiesFile.isBlank()) {
-            command.add("--cookies");
-            command.add(cookiesFile);
-            return;
-        }
-        if (cookiesFromBrowser != null && !cookiesFromBrowser.isBlank()) {
-            command.add("--cookies-from-browser");
-            command.add(cookiesFromBrowser);
-        }
-    }
-
-    private void validatePublicHttpUrl(String value) throws Exception {
-        URI uri = URI.create(value);
-        String scheme = uri.getScheme();
-        String host = uri.getHost();
-        if (host == null || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
-            throw new IllegalArgumentException("仅支持合法的公网 HTTP/HTTPS 视频链接");
-        }
-        InetAddress[] resolved = InetAddress.getAllByName(host);
-        if (resolved.length == 0) {
-            throw new IllegalArgumentException("无法解析视频链接的主机地址");
-        }
-        for (InetAddress address : resolved) {
-            if (isDisallowedAddress(address)) {
-                throw new IllegalArgumentException("不允许访问本机、内网或保留网段地址");
+    private List<String> command(URI uri, VideoDownload job) {
+        List<String> command = new ArrayList<>(List.of(ytDlpPath, "--ignore-config", "--no-playlist",
+                "--playlist-items", "1", "--match-filters", "!is_live", "--no-progress", "--no-simulate",
+                "--js-runtimes", "node", "--socket-timeout", "30", "--retries", "3", "--fragment-retries", "5",
+                "--abort-on-unavailable-fragments", "--max-filesize", "2048M",
+                "-f", FORMATS, "-S", "res:1080,fps:30,vcodec:h264,acodec:aac", "--merge-output-format", "mp4",
+                "--print-to-file", "after_move:%(.{title,ext})j", "result.json", "-o", "source.%(ext)s"));
+        if (!ffmpegDir.isBlank()) command.addAll(List.of("--ffmpeg-location", ffmpegDir));
+        if (!cookiesFile.isBlank()) {
+            // yt-dlp 会回写 cookie，避免并发任务改写管理员提供的文件。
+            try {
+                Files.copy(Path.of(cookiesFile), job.path("cookies.txt"));
+            } catch (IOException e) {
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "服务端视频 Cookie 文件不可读");
             }
+            command.addAll(List.of("--cookies", "cookies.txt"));
+        } else if (!cookiesFromBrowser.isBlank()) {
+            command.addAll(List.of("--cookies-from-browser", cookiesFromBrowser));
         }
-        // 注意：这里只是应用层的尽力校验（defense-in-depth）。yt-dlp 子进程会对 host
-        // 重新做一次 DNS 解析并可能跟随 302 重定向，存在 DNS rebinding / 跳转到内网的
-        // TOCTOU 风险，单靠应用层字符串/首次解析校验无法彻底封堵。生产环境必须叠加网络层
-        // 出口管控（egress 白名单、独立网络命名空间或出口代理），才能真正杜绝 SSRF。
+        command.addAll(List.of("--", uri.toASCIIString()));
+        return command;
     }
 
-    /**
-     * 拦截不应从服务端访问的地址：回环、任意本地、链路本地（含云元数据端点
-     * 169.254.169.254）、站点内网（RFC1918）、IPv6 ULA、运营商级 NAT、组播与保留网段。
-     */
-    private boolean isDisallowedAddress(InetAddress address) {
-        if (address.isAnyLocalAddress()          // 0.0.0.0 / ::
-                || address.isLoopbackAddress()   // 127.0.0.0/8 / ::1
-                || address.isLinkLocalAddress()  // 169.254.0.0/16（含云元数据端点）/ fe80::/10
-                || address.isSiteLocalAddress()  // 10/8、172.16/12、192.168/16
-                || address.isMulticastAddress()) {
-            return true;
+    private Path playableVideo(VideoDownload job, Path source) throws IOException {
+        List<String> probe = new ArrayList<>();
+        probe.add(tool("ffprobe"));
+        probe.addAll(INPUT_OPTIONS);
+        probe.addAll(List.of("-show_entries",
+                "format=format_name,duration:stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic",
+                "-of", "json", source.toString()));
+        Path info = job.path("probe.json");
+        job.run(probe, "ffprobe", info);
+        JsonNode media = readJson(info);
+        JsonNode video = null, audio = null;
+        for (JsonNode stream : media.path("streams")) {
+            String type = stream.path("codec_type").asText();
+            if (type.equals("video") && video == null && stream.path("disposition").path("attached_pic").asInt() == 0) {
+                video = stream;
+            }
+            if (type.equals("audio") && audio == null) audio = stream;
         }
-        byte[] bytes = address.getAddress();
-        if (bytes.length == 4) {
-            int first = bytes[0] & 0xFF;
-            int second = bytes[1] & 0xFF;
-            if (first == 0) return true;                                     // 0.0.0.0/8 “本网络”
-            if (first == 100 && second >= 64 && second <= 127) return true;  // 100.64.0.0/10 运营商级 NAT
-            if (first == 169 && second == 254) return true;                  // 169.254.0.0/16 兜底
-            return first >= 240;                                             // 240.0.0.0/4 保留段
-        }
-        if (bytes.length == 16) {
-            return (bytes[0] & 0xFE) == 0xFC;                                // fc00::/7 IPv6 唯一本地地址(ULA)
-        }
-        return false;
+        if (video == null || video.path("width").asInt() <= 0 || video.path("height").asInt() <= 0
+                || media.path("format").path("duration").asDouble() <= 0) throw VideoDownload.invalidVideo();
+        boolean copyVideo = video.path("codec_name").asText().equals("h264") && video.path("pix_fmt").asText().equals("yuv420p");
+        boolean copyAudio = audio == null || audio.path("codec_name").asText().equals("aac");
+        if (copyVideo && copyAudio && source.equals(job.path("source.mp4"))
+                && media.path("format").path("format_name").asText().contains("mp4")) return source;
+
+        // 换容器无法改变编码。只转换浏览器不兼容的轨道，避免重复编码和画质损耗。
+        Path output = job.path("playable.mp4");
+        List<String> convert = new ArrayList<>(List.of(tool("ffmpeg"), "-nostdin"));
+        convert.addAll(INPUT_OPTIONS);
+        convert.addAll(List.of("-i", source.toString(), "-map", "0:V:0", "-map", "0:a:0?"));
+        if (copyVideo) convert.addAll(List.of("-c:v", "copy"));
+        else convert.addAll(List.of("-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "2",
+                "-preset", "veryfast", "-vf", "scale=-2:trunc(min(1080\\,ih)/2)*2"));
+        convert.addAll(List.of("-c:a", copyAudio ? "copy" : "aac", "-movflags", "+faststart", output.toString()));
+        job.run(convert, "ffmpeg", null);
+        job.validateFile(output);
+        return output;
     }
 
-    /**
-     * yt-dlp 的进度行用 \r 原地刷新，一个百兆视频能刷出上百行；直接截尾取错误信息会把真正的报错
-     * 整个挤出窗口（实测踩过：只剩满屏 [download] 百分比，看不到失败原因）。这里先剔除进度行再截断。
-     * 剔除后若什么都不剩，则退回原始日志，避免把全部上下文也一起丢掉。
-     */
-    private String recentLogs(String logs) {
-        String cleaned = logs.lines()
-                .filter(line -> !DOWNLOAD_PROGRESS.matcher(line.trim()).find())
-                .collect(Collectors.joining("\n"));
-        return tail(cleaned.isBlank() ? logs : cleaned, 2_000);
+    private String tool(String name) {
+        return ffmpegDir.isBlank() ? name : Path.of(ffmpegDir, name).toString();
     }
 
-    private String tail(String value, int maxLength) {
-        return value.length() <= maxLength ? value : value.substring(value.length() - maxLength);
+    private JsonNode readJson(Path path) throws IOException {
+        if (!Files.isRegularFile(path) || Files.size(path) > 256 * 1024) throw VideoDownload.invalidVideo();
+        try {
+            return mapper.readTree(path.toFile());
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw VideoDownload.invalidVideo();
+        }
     }
 }

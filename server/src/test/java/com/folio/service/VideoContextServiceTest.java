@@ -110,7 +110,7 @@ class VideoContextServiceTest {
                     .containsExactly("http://minio:9000/media/evidence-frames/frame_000001.jpg");
         });
         verify(minio, times(1)).downloadManagedFile(eq(minioUrl), any(Path.class));
-        verify(minio, never()).readableSource(anyString());
+        verify(minio, never()).internalReadableSource(anyString());
         assertThat(Files.exists(workDirRef.get())).isFalse();
     }
 
@@ -124,7 +124,7 @@ class VideoContextServiceTest {
         AgentTelemetry telemetry = mock(AgentTelemetry.class);
 
         when(minio.isManagedFile(localVideo.toString())).thenReturn(false);
-        when(minio.readableSource(localVideo.toString())).thenReturn(localVideo.toString());
+        when(minio.internalReadableSource(localVideo.toString())).thenReturn(localVideo.toString());
         when(transcription.transcribe(eq(localVideo.toString()), any(Path.class), eq("trace-local")))
                 .thenReturn(List.of(new TranscriptSegment(0L, 4_000L, "本地视频语音")));
         doAnswer(call -> null).when(ffmpeg).extractKeyFrames(eq(localVideo.toString()), any(Path.class), any());
@@ -140,7 +140,7 @@ class VideoContextServiceTest {
                 .extracting(VideoContext.VideoSegment::transcript)
                 .isEqualTo("本地视频语音");
         verify(minio, never()).downloadManagedFile(anyString(), any(Path.class));
-        verify(minio, times(1)).readableSource(localVideo.toString());
+        verify(minio, times(1)).internalReadableSource(localVideo.toString());
         assertThat(Files.exists(localVideo)).isTrue();
     }
 
@@ -170,7 +170,7 @@ class VideoContextServiceTest {
 
         String videoPath = "/tmp/lecture.mp4";
         when(minio.isManagedFile(videoPath)).thenReturn(false);
-        when(minio.readableSource(videoPath)).thenReturn(videoPath);
+        when(minio.internalReadableSource(videoPath)).thenReturn(videoPath);
         when(transcription.transcribe(eq(videoPath), any(Path.class), eq("trace-conc"))).thenReturn(List.of());
 
         // 7 帧中第 4 帧与第 3 帧完全相同，应被去重后剩下 6 帧。

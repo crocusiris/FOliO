@@ -4,6 +4,7 @@ import com.folio.dto.*;
 import com.folio.entity.MediaFile;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.redisson.api.RRateLimiter;
 import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -37,6 +38,7 @@ class AnalysisDispatchServiceTest {
         AnalysisDispatchService dispatch = new AnalysisDispatchService(mock(AiService.class), media, redis,
                 mq, redisson, mock(TaskEventService.class), "analysis");
         MediaFile first = new MediaFile(); first.setId(7L); first.setUserId(1L);
+        first.setContentHash("A".repeat(32));
         MediaFile second = new MediaFile(); second.setId(8L); second.setUserId(2L);
 
         assertEquals(AnalysisDispatchService.SubmissionResult.ACCEPTED, dispatch.submit(first, "goal", null));
@@ -47,6 +49,11 @@ class AnalysisDispatchServiceTest {
         assertEquals(AnalysisDispatchService.SubmissionResult.DUPLICATE, dispatch.submit(first, "goal", revision));
         assertTrue(dispatch.isActive(7L, "goal"));
         assertTrue(dispatch.isActive(8L, "goal"));
-        verify(mq, times(2)).convertAndSend(eq("analysis"), any(AnalysisTaskMsg.class));
+        assertEquals(AnalysisDispatchService.SubmissionResult.DUPLICATE, dispatch.submit(second, "goal", null));
+        verify(media, never()).contentHash(7L);
+        verify(media, times(1)).contentHash(8L);
+        var messages = ArgumentCaptor.forClass(AnalysisTaskMsg.class);
+        verify(mq, times(2)).convertAndSend(eq("analysis"), messages.capture());
+        for (var message : messages.getAllValues()) assertEquals("a".repeat(32), message.getContentHash());
     }
 }

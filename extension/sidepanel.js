@@ -133,6 +133,7 @@ function showNotice(text, isError = false) {
 }
 
 function showView(name) {
+  if (name !== 'running') setTopStatus('')
   els.loginView.hidden = name !== 'login'
   els.readyView.hidden = name !== 'ready'
   els.runningView.hidden = name !== 'running'
@@ -367,7 +368,7 @@ async function submitAnalysis() {
   showView('running')
   resetRunningView()
   setTopStatus('处理中…')
-  els.statusMessage.textContent = '正在登记视频链接…'
+  els.statusMessage.textContent = '正在解析视频链接并下载，耗时取决于源站速度…'
   try {
     const form = new FormData()
     form.append('url', url)
