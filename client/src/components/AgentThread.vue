@@ -1,782 +1,597 @@
 <template>
-  <section class="thread-wrap" aria-label="FOliO 对话区">
-    <!-- 融入主画布的轻量粘性顶栏（P-15） -->
-    <header class="thread-head">
-      <div class="head-left">
-        <button
-          v-if="railCollapsed"
-          class="btn btn-quiet head-icon"
-          type="button"
-          aria-label="展开侧边栏"
-          title="展开侧边栏"
-          @click="emit('expand-rail')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+  <section
+    class="inspector"
+    :aria-label="item?.filename ? `${item.filename} · 分析面板` : '分析面板'"
+    @keydown.esc="tool && closeTool()"
+  >
+    <header class="panel-head">
+      <template v-if="s.type === 'text'">
+        <button class="icon-button" type="button" aria-label="返回分析" title="返回分析" @click="emit('back')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
         </button>
-        <h1 :title="filename">{{ filename }}</h1>
-        <span v-if="isAi" class="mode-chip">{{ modeLabel }}</span>
-        <span v-else class="mode-chip neutral">文字稿</span>
-      </div>
-
-      <div class="head-actions">
-        <template v-if="isAi">
-          <button class="btn btn-quiet" type="button" :disabled="!ready" :title="ready ? null : '视频处理完成后可用'" @click="emit('transcribe')">文字稿</button>
-          <button class="btn btn-quiet" type="button" :disabled="!ready" :title="ready ? null : '视频处理完成后可用'" @click="emit('download-audio')">下载音频</button>
-          <button v-if="hasResult" class="btn btn-ghost" type="button" @click="emit('export')">导出 Markdown</button>
-        </template>
-        <template v-else>
-          <button class="btn btn-quiet" type="button" @click="emit('back')">返回分析</button>
-          <button class="btn btn-ghost" type="button" :disabled="!s.content" @click="emit('copy')">复制全文</button>
-          <button class="btn btn-ghost" type="button" :disabled="!s.content" @click="emit('export')">导出文本</button>
-        </template>
-
-        <button
-          class="btn btn-quiet head-icon panel-toggle"
-          :class="{ 'is-on': panelOpen }"
-          type="button"
-          :aria-pressed="panelOpen"
-          :aria-label="panelOpen ? '收起原片与证据面板' : '打开原片与证据面板'"
-          :title="panelOpen ? '收起原片与证据面板' : '打开原片与证据面板'"
-          @click="emit('toggle-panel')"
-        >
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
+        <h2>文字稿</h2>
+        <button v-if="s.content" class="btn btn-quiet push" type="button" @click="emit('copy')">复制全文</button>
+      </template>
+      <template v-else-if="s.loading || composing">
+        <h2>{{ s.loading ? '分析进度' : '分析设置' }}</h2>
+        <span v-if="s.loading" class="clock push">{{ elapsedLabel }}</span>
+      </template>
+      <template v-else-if="tool">
+        <button ref="backButton" class="icon-button" type="button" aria-label="返回" title="返回" @click="closeTool">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
         </button>
-      </div>
+        <h2>{{ tool === 'search' ? '检索原片' : '核验与计划' }}</h2>
+      </template>
+      <template v-else>
+        <div class="tabs" role="tablist" aria-label="视频分析" @keydown="changeTabByKey">
+          <button
+            v-for="entry in tabs"
+            :id="`tab-${entry.key}`"
+            :key="entry.key"
+            type="button"
+            role="tab"
+            aria-controls="analysis-view"
+            :tabindex="tab === entry.key ? 0 : -1"
+            :aria-selected="tab === entry.key"
+            @click="selectedTab = entry.key"
+          >{{ entry.text }}</button>
+        </div>
+        <button ref="detailsButton" class="icon-button push" type="button" title="核验与计划" aria-label="核验与计划" @click="openDetails">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6zM8.5 12l2.5 2.5 4.5-5"/></svg>
+        </button>
+        <button ref="searchButton" class="icon-button" type="button" title="检索原片" aria-label="检索原片" @click="tool = 'search'">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        </button>
+      </template>
     </header>
 
-    <div ref="threadEl" class="thread" @click="handleThreadClick">
-      <div class="thread-col">
-        <!-- 文字稿模式 -->
-        <template v-if="!isAi">
-          <div v-if="s.loading" class="turn agent">
-            <BrandMark :size="22" spinning />
-            <div class="running" role="status" aria-live="polite">
-              <strong>{{ loadingHeadline }}</strong>
-              <p v-if="s.streamOffline" class="warn">连接中断，正在自动重连（第 {{ s.streamRetry }} 次），任务仍在服务端继续</p>
-              <p class="muted">可以先查看别的视频，转写完成后会提示你。</p>
-            </div>
+    <div
+      id="analysis-view"
+      ref="scrollArea"
+      class="scroll-area"
+      :class="{ 'clips-view': hasTabs && tab === 'clips' }"
+      :role="hasTabs ? 'tabpanel' : undefined"
+      :aria-labelledby="hasTabs ? `tab-${tab}` : undefined"
+      tabindex="0"
+      @click="handleTimestamp"
+    >
+      <p v-if="s.error" class="error" role="alert">{{ s.error }}</p>
+
+      <template v-if="s.loading">
+        <div class="running">
+          <BrandMark :size="23" spinning />
+          <div>
+            <strong role="status">{{ s.statusMessage || (isAi ? '正在分析原片' : '正在识别视频语音') }}</strong>
+            <p v-if="s.streamOffline" class="warning">连接中断，正在第 {{ s.streamRetry }} 次重连。</p>
+            <p class="muted">可以先查看其他视频，任务会在后台继续。</p>
           </div>
-          <p v-else-if="s.error" class="inline-error" role="alert">{{ s.error }}</p>
-          <template v-else-if="s.content">
-            <p class="transcript-meta num">全文共 {{ s.content.length.toLocaleString('zh-CN') }} 字</p>
-            <pre class="transcript">{{ s.content }}</pre>
-          </template>
-          <p v-else class="muted">这个视频还没有可展示的文字稿。</p>
+        </div>
+        <AgentPanel v-if="isAi" :ws="ws" view="progress" />
+      </template>
+      <template v-else-if="!isAi">
+        <template v-if="s.content">
+          <p class="muted">全文共 {{ s.content.length.toLocaleString('zh-CN') }} 字</p>
+          <pre class="transcript">{{ s.content }}</pre>
         </template>
+        <p v-else-if="!s.error" class="muted">这个视频暂时没有可展示的文字稿。</p>
+      </template>
 
-        <!-- Agent 模式 -->
-        <template v-else>
-          <!-- 设定分析目标 -->
-          <div v-if="composing" class="compose-intro">
-            <BrandMark :size="28" />
-            <div class="compose-copy">
-              <h2 class="serif-lead">想从这段视频里得到什么？</h2>
-              <p class="muted">选一个常用产物，或在下方写下你的目标。每条结论都会附上原视频时间戳。</p>
-            </div>
-            <div class="presets">
-              <button
-                v-for="preset in ws.goalPresets"
-                :key="preset.title"
-                type="button"
-                class="preset"
-                :class="{ active: s.goal === preset.prompt }"
-                :aria-pressed="s.goal === preset.prompt"
-                @click="s.goal = preset.prompt"
-              >
-                <strong>{{ preset.title }}</strong>
-                <span>{{ preset.description }}</span>
-              </button>
-            </div>
-          </div>
+      <form v-else-if="composing" id="analysis-form" class="compose" @submit.prevent="ws.submitAgent()">
+        <div class="form-row">
+          <label for="agent-goal">分析目标</label>
+          <span class="muted num">{{ s.goal.length }} / 500</span>
+        </div>
+        <textarea
+          id="agent-goal" v-model="s.goal" class="field" rows="4" maxlength="500"
+          placeholder="写下想从这段视频中了解的内容"
+          @keydown="submitShortcut($event, ws.submitAgent)"
+        ></textarea>
+        <div class="presets" role="group" aria-label="常用目标">
+          <button
+            v-for="preset in ws.goalPresets" :key="preset.title" class="btn btn-ghost" type="button"
+            :title="preset.description" :aria-pressed="s.goal === preset.prompt" @click="s.goal = preset.prompt"
+          >{{ preset.title }}</button>
+        </div>
+        <div class="mode-title" id="mode-title">分析模式</div>
+        <div class="modes" role="group" aria-labelledby="mode-title">
+          <button
+            v-for="mode in ws.analysisModes" :key="mode.value" type="button"
+            :aria-pressed="s.analysisMode === mode.value" :title="mode.description"
+            @click="s.analysisMode = mode.value"
+          >{{ mode.title }}</button>
+        </div>
+        <p class="muted" aria-live="polite">{{ currentMode?.description }}</p>
+      </form>
 
-          <p v-if="s.error" class="inline-error" role="alert">{{ s.error }}</p>
+      <AgentPanel v-else-if="tool" :key="tool" :ws="ws" :view="tool" @seek="emit('seek', $event)" />
 
-          <!-- 对话结果流 -->
-          <template v-if="!composing">
-            <div class="turn user">
-              <p class="bubble-user">{{ s.goal }}</p>
-            </div>
+      <template v-else-if="tab === 'clips'">
+        <button
+          v-for="(clip, index) in clips"
+          :key="index"
+          type="button"
+          class="clip"
+          :aria-current="index === currentClipIndex ? 'true' : undefined"
+          @click="selectClip(index)"
+        >
+          <span class="clock">{{ clock(clip.seconds) }}</span>
+          <span class="clip-body">
+            <span class="clip-heading">
+              <strong>{{ clip.title }}</strong>
+              <span v-if="clip.source" class="source">
+                <svg v-if="clip.source === '语音'" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/>
+                </svg>
+                <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 9V4h6M15 4h6v5M21 15v5h-6M9 20H3v-5M4 18l6-7 5 5 2-3 4 5M16 8h.5"/>
+                </svg>
+                {{ clip.source }}
+              </span>
+            </span>
+            <span v-if="clip.text" class="excerpt">{{ clip.text }}</span>
+          </span>
+        </button>
+        <div v-if="!clips.length" class="empty">
+          <p>这份结果没有可定位的引用片段。</p>
+          <button class="btn btn-ghost" type="button" @click="selectedTab = 'notes'">查看{{ noteLabel }}</button>
+          <button class="btn btn-quiet" type="button" @click="tool = 'search'">检索原片</button>
+        </div>
+      </template>
 
-            <div class="turn agent">
-              <BrandMark :size="22" :spinning="s.loading" class="turn-mark" />
-              <div class="agent-body">
-                <div v-if="s.loading" class="running" role="status" aria-live="polite">
-                  <strong>{{ loadingHeadline }}</strong>
-                  <p v-if="s.streamOffline" class="warn">连接中断，正在自动重连（第 {{ s.streamRetry }} 次），任务仍在服务端继续</p>
-                  <p class="muted">可以先看别的视频，任务会在后台继续执行，完成后会提醒你。</p>
-                </div>
+      <template v-else-if="tab === 'notes'">
+        <div class="note-head">
+          <span class="muted">{{ currentMode?.title }}模式</span>
+          <button class="btn btn-quiet" type="button" @click="openDetails">核验与计划</button>
+          <button class="btn btn-quiet" type="button" :disabled="!s.content" @click="emit('copy')">复制全文</button>
+        </div>
+        <p v-if="s.evaluation?.criticPassed === false" class="warning">核验未完全通过，请结合原片确认内容。</p>
+        <div v-if="mainHtml" class="md" v-html="mainHtml"></div>
+        <p v-else class="muted">本次分析没有生成可展示的内容。</p>
+        <div class="answer-tools">
+          <button class="btn btn-ghost" type="button" :disabled="s.rerunLoading || s.followUpLoading" @click="ws.startNewAnalysis()">
+            换个目标
+          </button>
+          <span class="muted push">有帮助吗</span>
+          <button
+            v-for="vote in votes" :key="vote.value" class="icon-button" type="button"
+            :title="vote.label" :aria-label="vote.label" :aria-pressed="s.feedback === vote.value"
+            :disabled="s.feedbackLoading || s.rerunLoading" @click="ws.sendFeedback(vote.value)"
+          >
+            <svg :class="{ inverted: vote.value < 0 }" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 11v9H3v-9zM7 11l4-7a2 2 0 0 1 3 2l-1 4h5.5a2 2 0 0 1 2 2.4l-1.3 6A2 2 0 0 1 17.2 20H7"/>
+            </svg>
+          </button>
+        </div>
+      </template>
 
-                <div v-else-if="mainHtml" class="md" v-html="mainHtml"></div>
-
-                <div v-if="!s.loading && hasResult" class="answer-tools">
-                  <button class="btn btn-quiet tool-btn" type="button" @click="emit('copy')">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    <span>复制</span>
-                  </button>
-                  <button class="btn btn-quiet tool-btn" type="button" @click="ws.startNewAnalysis()">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-                    <span>换个目标</span>
-                  </button>
-                  <span class="tools-gap"></span>
-                  <span class="tools-label">有帮助吗</span>
-                  <button
-                    class="btn btn-quiet vote"
-                    type="button"
-                    :class="{ on: s.feedback === 1 }"
-                    :aria-pressed="s.feedback === 1"
-                    :disabled="s.feedbackLoading"
-                    aria-label="有帮助"
-                    @click="ws.sendFeedback(1)"
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4v-9zM7 11l4-7a2 2 0 0 1 3 2l-1 4h5.5a2 2 0 0 1 2 2.4l-1.3 6A2 2 0 0 1 17.2 20H7"/></svg>
-                  </button>
-                  <button
-                    class="btn btn-quiet vote"
-                    type="button"
-                    :class="{ on: s.feedback === -1 }"
-                    :aria-pressed="s.feedback === -1"
-                    :disabled="s.feedbackLoading"
-                    aria-label="需要改进"
-                    @click="ws.sendFeedback(-1)"
-                  >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="transform: rotate(180deg)"><path d="M7 11v9H4v-9zM7 11l4-7a2 2 0 0 1 3 2l-1 4h5.5a2 2 0 0 1 2 2.4l-1.3 6A2 2 0 0 1 17.2 20H7"/></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- 追问轮次 -->
-            <template v-for="(turn, index) in followUps" :key="index">
-              <div class="turn user">
-                <p class="bubble-user">{{ turn.question }}</p>
-              </div>
-              <div class="turn agent">
-                <BrandMark
-                  :size="22"
-                  :spinning="s.followUpStreaming && index === followUps.length - 1"
-                  class="turn-mark"
-                />
-                <div class="agent-body">
-                  <div
-                    class="md"
-                    :class="{ streaming: s.followUpStreaming && index === followUps.length - 1 }"
-                    :aria-busy="s.followUpStreaming && index === followUps.length - 1"
-                    v-html="turn.html"
-                  ></div>
-                  <p v-if="s.followUpMeta[index]" class="cite-meta num">
-                    <template v-if="s.followUpMeta[index].citations">
-                      引用 {{ s.followUpMeta[index].citations }} 处原视频片段 · 检索证据支持率 {{ formatRate(s.followUpMeta[index].supportRate) }}
-                    </template>
-                    <template v-else>这条回答没有引用原视频时间戳，请结合原片参考</template>
-                  </p>
-                </div>
-              </div>
-            </template>
-
-            <div v-if="s.followUpLoading && !s.followUpStreaming" class="turn agent">
-              <BrandMark :size="22" spinning class="turn-mark" />
-              <div class="running" role="status">
-                <strong>正在检索相关的视频片段…</strong>
-              </div>
-            </div>
-          </template>
-        </template>
+      <div v-else class="follow-ups">
+        <p v-if="!followUps.length && !s.followUpLoading" class="muted">在下方输入问题，回答会附上可回看的原片时间戳。</p>
+        <article v-for="(turn, index) in followUps" :key="index" class="reply">
+          <h3>{{ turn.question }}</h3>
+          <div
+            class="md"
+            :aria-busy="s.followUpStreaming && index === followUps.length - 1"
+            v-html="turn.html"
+          ></div>
+          <p v-if="turn.meta" class="muted">
+            <template v-if="turn.meta.citations">引用 {{ turn.meta.citations }} 处原片 · 检索证据支持率 {{ ws.formatPercent(turn.meta.supportRate) }}</template>
+            <template v-else>这条回答没有引用时间戳，请结合原片确认。</template>
+          </p>
+        </article>
+        <div v-if="s.followUpLoading && !s.followUpStreaming" class="running" role="status">
+          <BrandMark :size="18" spinning />正在检索与问题相关的片段…
+        </div>
       </div>
     </div>
 
-    <!-- Claude 风格双层底部 Composer -->
-    <footer v-if="isAi" class="composer-shell">
-      <div class="composer-col">
-        <div v-if="composing" class="composer-box">
-          <label for="agent-goal" class="sr-only">分析目标</label>
-          <textarea
-            id="agent-goal"
-            v-model="s.goal"
-            rows="2"
-            maxlength="500"
-            placeholder="例如：梳理核心观点，给出带时间戳的证据和可执行建议…"
-            @keydown.ctrl.enter.prevent="ws.submitAgent()"
-            @keydown.meta.enter.prevent="ws.submitAgent()"
-          ></textarea>
-          <div class="box-bar">
-            <div class="modes" role="radiogroup" aria-label="分析模式">
-              <button
-                v-for="mode in ws.analysisModes"
-                :key="mode.value"
-                type="button"
-                role="radio"
-                class="mode"
-                :class="{ on: s.analysisMode === mode.value }"
-                :aria-checked="s.analysisMode === mode.value"
-                :title="mode.description"
-                @click="s.analysisMode = mode.value"
-              >{{ mode.title }}</button>
-            </div>
-            <div class="box-right">
-              <span v-if="s.goal.length > 400" class="char-count num">{{ s.goal.length }} / 500</span>
-              <button class="btn btn-primary submit-btn" type="button" :disabled="!s.goal.trim()" @click="ws.submitAgent()">
-                {{ s.error ? '重新分析' : '开始分析' }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div v-else class="composer-box">
-          <label for="agent-follow-up" class="sr-only">基于视频继续追问</label>
-          <textarea
-            id="agent-follow-up"
-            v-model="s.followUp"
-            rows="1"
-            maxlength="500"
-            :disabled="s.loading"
-            :placeholder="s.loading ? '分析完成后可以继续追问…' : '继续追问，例如「这段结论有什么前提？」'"
-            @keydown.ctrl.enter.prevent="ws.submitFollowUp()"
-            @keydown.meta.enter.prevent="ws.submitFollowUp()"
-          ></textarea>
-          <div class="box-bar">
-            <span class="bar-hint">基于当前视频证据回答 · ⌘ / Ctrl + Enter 发送</span>
-            <button
-              class="send-arrow"
-              type="button"
-              aria-label="发送追问"
-              :disabled="s.loading || s.followUpLoading || !s.followUp.trim()"
-              @click="ws.submitFollowUp()"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-            </button>
-          </div>
-        </div>
-
-        <p v-if="composing" class="composer-foot">
-          <span>{{ currentMode?.description }}</span>
-          <span class="num">Ctrl / ⌘ + Enter 提交</span>
-        </p>
-      </div>
+    <footer v-if="composing" class="compose-foot">
+      <button form="analysis-form" class="btn btn-primary" type="submit" :disabled="!s.goal.trim()">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 4 13 8-13 8z" fill="currentColor"/></svg>
+        {{ s.error ? '重新分析' : '开始分析' }}
+      </button>
     </footer>
+    <form v-else-if="hasTabs" class="ask" @submit.prevent="ask">
+      <label for="agent-follow-up" class="sr-only">围绕这段视频继续追问</label>
+      <textarea
+        id="agent-follow-up" v-model="s.followUp" rows="1" maxlength="500" :disabled="busy"
+        :placeholder="s.followUpLoading ? '正在回答…' : '围绕这段视频继续追问'"
+        @keydown="submitShortcut($event, ask, true)"
+      ></textarea>
+      <button class="btn btn-primary send" type="submit" aria-label="发送追问" title="发送追问" :disabled="busy || !s.followUp.trim()">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg>
+      </button>
+    </form>
   </section>
 </template>
 
 <script setup>
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { clock } from '../timeline.js'
 import { renderMarkdown } from '../markdown.js'
+import AgentPanel from './AgentPanel.vue'
 import BrandMark from './BrandMark.vue'
 
 const props = defineProps({
   ws: { type: Object, required: true },
   item: { type: Object, default: null },
-  railCollapsed: { type: Boolean, default: false },
-  panelOpen: { type: Boolean, default: true }
+  clips: { type: Array, default: () => [] },
+  activeSeconds: { type: Number, default: null }
 })
-const emit = defineEmits(['expand-rail', 'toggle-panel', 'transcribe', 'download-audio', 'copy', 'export', 'back', 'seek'])
-
+const emit = defineEmits(['copy', 'back', 'seek'])
 const FOLLOW_UP_MARKER = '\n\n## 追问\n'
-
-const threadEl = ref(null)
-const elapsedSeconds = ref(0)
-let elapsedTimer = null
-
+const votes = [{ value: 1, label: '有帮助' }, { value: -1, label: '需要改进' }]
 const s = computed(() => props.ws.sidebar)
 const isAi = computed(() => s.value.type === 'ai')
-const composing = computed(() => s.value.mode === 'compose' && !s.value.loading)
-const hasResult = computed(() => isAi.value && !s.value.loading && Boolean(s.value.content))
-const ready = computed(() => !props.item || props.item.status === 'COMPLETED')
-const filename = computed(() => props.item?.filename || s.value.title.replace(/^[^·]*·\s*/, '') || '视频')
+const composing = computed(() => isAi.value && !s.value.loading && s.value.mode === 'compose')
+const ready = computed(() => isAi.value && !s.value.loading && !composing.value)
+const busy = computed(() => s.value.followUpLoading || s.value.rerunLoading)
 const currentMode = computed(() => props.ws.analysisModes.find(mode => mode.value === s.value.analysisMode))
-const modeLabel = computed(() => `${currentMode.value?.title || '通用'}模式`)
+const noteLabel = computed(() => ({
+  REVIEW: '审查报告', CREATION: '创作方案', GENERAL: '分析报告'
+})[s.value.analysisMode] || '学习笔记')
+const tabs = computed(() => [
+  { key: 'clips', text: '引用片段' },
+  { key: 'notes', text: noteLabel.value },
+  { key: 'questions', text: '追问' }
+])
+// Metadata can arrive after the report. Only change the default while no tab has been chosen.
+const selectedTab = ref('')
+const tab = computed(() => selectedTab.value || (props.clips.length ? 'clips' : 'notes'))
+const selectedClip = ref(-1)
+const currentClipIndex = computed(() => {
+  if (props.clips[selectedClip.value]?.seconds === props.activeSeconds) return selectedClip.value
+  return props.clips.findIndex(clip => clip.seconds === props.activeSeconds)
+})
+const tool = ref('')
+const hasTabs = computed(() => ready.value && !tool.value)
+const scrollArea = ref(null)
+const backButton = ref(null)
+const searchButton = ref(null)
+const detailsButton = ref(null)
+const elapsedSeconds = ref(0)
+const elapsedLabel = computed(() => clock(elapsedSeconds.value))
 
 const parts = computed(() => (s.value.content || '').split(FOLLOW_UP_MARKER))
 const mainHtml = computed(() => renderMarkdown(parts.value[0]))
-const followUps = computed(() => parts.value.slice(1).map(part => {
+const followUps = computed(() => parts.value.slice(1).map((part, index) => {
   const split = part.indexOf('\n\n')
   const question = split < 0 ? part : part.slice(0, split)
   const answer = split < 0 ? '' : part.slice(split + 2)
-  return { question: question.trim(), html: renderMarkdown(answer) }
+  return { question: question.trim(), html: renderMarkdown(answer), meta: s.value.followUpMeta[index] }
 }))
 
-const elapsedLabel = computed(() => {
-  const total = elapsedSeconds.value
-  if (total < 1) return ''
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
-})
-const loadingHeadline = computed(() => {
-  const fallback = isAi.value ? 'FOliO 正在解析视频证据' : '正在识别视频语音'
-  const headline = s.value.statusMessage || fallback
-  return elapsedLabel.value ? `${headline} · 已等待 ${elapsedLabel.value}` : headline
+watch([s, () => s.value.mediaId, () => s.value.type, () => s.value.mode, () => s.value.loading], () => {
+  selectedTab.value = ''
+  selectedClip.value = -1
+  tool.value = ''
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
 })
 
-watch(() => s.value.loading, loading => {
-  clearInterval(elapsedTimer)
-  elapsedTimer = null
+watch([() => s.value.loading, () => s.value.mediaId, () => s.value.type], ([loading], _, onCleanup) => {
   elapsedSeconds.value = 0
   if (!loading) return
-  const startedAt = Date.now()
-  elapsedTimer = setInterval(() => {
-    elapsedSeconds.value = Math.floor((Date.now() - startedAt) / 1000)
-  }, 1000)
+  const start = Date.now()
+  const timer = setInterval(() => { elapsedSeconds.value = Math.floor((Date.now() - start) / 1000) }, 1000)
+  onCleanup(() => clearInterval(timer))
 }, { immediate: true })
 
-onUnmounted(() => clearInterval(elapsedTimer))
+watch([tab, tool], () => {
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
+}, { flush: 'post' })
 
-const formatRate = value => `${Math.round((Number(value) || 0) * 100)}%`
+// Keep the selected cue visible without moving the player or the surrounding page.
+watch([scrollArea, currentClipIndex, () => props.clips.length, hasTabs, tab], () => {
+  if (!hasTabs.value || tab.value !== 'clips') return
+  const area = scrollArea.value
+  const active = area?.querySelector('.clip[aria-current]')
+  if (!active) return
+  if (active.offsetTop < area.scrollTop || active.offsetHeight > area.clientHeight) area.scrollTop = active.offsetTop
+  else if (active.offsetTop + active.offsetHeight > area.scrollTop + area.clientHeight) {
+    area.scrollTop = active.offsetTop + active.offsetHeight - area.clientHeight
+  }
+}, { flush: 'post' })
 
-const handleThreadClick = event => {
+watch([scrollArea, () => props.activeSeconds, () => s.value.content, hasTabs, tab], () => {
+  if (!scrollArea.value || !hasTabs.value || tab.value === 'clips') return
+  const current = props.activeSeconds == null ? null : `#video-t=${Math.floor(props.activeSeconds)}`
+  for (const link of scrollArea.value.querySelectorAll('.md a[href^="#video-t="]')) {
+    if (link.getAttribute('href') === current) link.setAttribute('aria-current', 'time')
+    else link.removeAttribute('aria-current')
+  }
+}, { flush: 'post' })
+
+function selectClip(index) {
+  selectedClip.value = index
+  emit('seek', props.clips[index].seconds)
+}
+
+function changeTabByKey(event) {
+  const keys = tabs.value.map(entry => entry.key)
+  const index = keys.indexOf(tab.value)
+  const positions = {
+    ArrowLeft: (index + keys.length - 1) % keys.length,
+    ArrowRight: (index + 1) % keys.length,
+    Home: 0,
+    End: keys.length - 1
+  }
+  const position = positions[event.key]
+  if (!Number.isInteger(position)) return
+  event.preventDefault()
+  selectedTab.value = keys[position]
+  event.currentTarget.children[position].focus()
+}
+
+function handleTimestamp(event) {
   const link = event.target.closest('a[href^="#video-t="]')
   if (!link) return
   event.preventDefault()
-  emit('seek', Number(link.getAttribute('href').split('=')[1]))
+  const seconds = Number(link.getAttribute('href').slice('#video-t='.length))
+  if (!Number.isFinite(seconds) || seconds < 0) return
+  // Report timestamps are printed to the second, while the timeline retains milliseconds.
+  const clip = props.clips.find(entry => Math.floor(entry.seconds) === seconds)
+  emit('seek', clip?.seconds ?? seconds)
 }
 
-const scrollToLatest = async () => {
+function submitShortcut(event, handler, plainEnter = false) {
+  if (event.key !== 'Enter' || event.isComposing || event.shiftKey) return
+  if (!plainEnter && !event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  handler()
+}
+
+function ask() {
+  if (busy.value || !s.value.followUp.trim()) return
+  selectedTab.value = 'questions'
+  props.ws.submitFollowUp()
+  scrollToLatest()
+}
+
+async function openDetails() {
+  if (!ready.value) return
+  tool.value = 'details'
   await nextTick()
-  const messages = threadEl.value?.querySelectorAll('.turn.user')
-  messages?.[messages.length - 1]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  backButton.value?.focus({ preventScroll: true })
 }
 
-defineExpose({ scrollToLatest })
+async function closeTool() {
+  const opener = tool.value === 'search' ? searchButton : detailsButton
+  tool.value = ''
+  await nextTick()
+  opener.value?.focus({ preventScroll: true })
+}
+
+async function scrollToLatest() {
+  await nextTick()
+  if (!hasTabs.value || tab.value !== 'questions') return
+  const area = scrollArea.value
+  const entry = area?.querySelector('.follow-ups > :last-child')
+  if (entry) area.scrollTop = entry.offsetTop
+}
+
+defineExpose({ scrollToLatest, openDetails })
 </script>
 
 <style scoped>
-/* 无外盒框，直接流淌在羊皮纸主画布上 */
-.thread-wrap {
-  position: relative;
-  min-height: 100dvh;
+.inspector {
+  --gutter: 18px;
+  container: inspector / size;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-}
-
-.thread-head {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 54px;
-  padding: 8px 18px;
-  background: rgb(245 244 237 / 88%);
-  border-bottom: 1px solid var(--line);
-  backdrop-filter: blur(12px);
-}
-.head-left {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.head-left h1 {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14.5px;
-  font-weight: 500;
+  background: #1e2023;
+  border-left: 1px solid var(--line);
   color: var(--ink);
 }
-.mode-chip {
-  flex: none;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--brand-soft);
-  color: var(--brand-ink);
-  font-size: 12px;
-  font-weight: 500;
-}
-.mode-chip.neutral {
-  background: var(--sand);
-  color: var(--ink-2);
-}
-
-.head-actions {
+.panel-head, .tabs, .form-row, .answer-tools, .running, .clip, .clip-heading, .source, .ask, .note-head {
   display: flex;
   align-items: center;
-  gap: 4px;
 }
-.head-actions .btn {
-  min-height: 32px;
-  padding: 0 11px;
-  font-size: 12.5px;
+.panel-head {
+  flex: none;
+  height: 53px;
+  margin: 0 calc(var(--gutter) + 4px);
+  gap: 6px;
+  border-bottom: 1px solid #393c41;
 }
-.head-icon {
+.panel-head h2 { font-size: 16px; font-weight: 600; }
+.push { margin-left: auto; }
+.tabs { align-self: stretch; gap: 26px; }
+.tabs button { height: 100%; position: relative; color: var(--ink-3); font-size: 15px; white-space: nowrap; }
+.tabs [aria-selected="true"] { color: var(--brand); font-weight: 600; }
+.tabs [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 -1px; height: 2px; background: currentColor; }
+.icon-button {
+  flex: none;
   width: 32px;
-  padding: 0 !important;
-  border-radius: 8px;
-}
-.panel-toggle.is-on {
-  background: var(--sand);
-  color: var(--ink);
-}
-
-.thread {
-  flex: 1;
-  padding: 28px clamp(18px, 4.5vw, 48px) 32px;
-}
-.thread-col {
-  width: min(720px, 100%);
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
-/* 设定目标欢迎态 */
-.compose-intro {
-  display: grid;
-  gap: 16px;
-  padding-top: 12px;
-}
-.compose-copy { display: grid; gap: 6px; }
-.serif-lead {
-  font-family: var(--font-serif);
-  font-size: clamp(22px, 2.5vw, 28px);
-  font-weight: 500;
-  line-height: 1.3;
-  color: var(--ink);
-}
-
-.presets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
-}
-.preset {
-  display: grid;
-  gap: 4px;
-  padding: 14px 16px;
-  border: 0;
-  border-radius: var(--radius-m);
-  background: var(--surface);
-  box-shadow: var(--ring-strong);
-  text-align: left;
-  transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), transform 140ms var(--ease-out);
-}
-.preset:active { transform: scale(0.985); }
-.preset strong { font-size: 14px; font-weight: 500; color: var(--ink); }
-.preset span { color: var(--ink-3); font-size: 12.5px; line-height: 1.55; }
-.preset.active {
-  background: var(--brand-soft);
-  box-shadow: 0 0 0 1px var(--brand);
-}
-@media (hover: hover) and (pointer: fine) {
-  .preset:not(.active):hover {
-    background: var(--surface-elevated);
-    box-shadow: 0 0 0 1px var(--ring-warm);
-  }
-}
-
-/* 对话轮次（Claude 风格：用户暖沙气泡 + Agent 陶土星芒无框书卷阅读） */
-.turn {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  scroll-margin-top: 72px;
-}
-.turn.user { justify-content: flex-end; }
-.bubble-user {
-  max-width: min(82%, 560px);
-  padding: 11px 16px;
-  border-radius: 18px;
-  background: var(--sand);
-  box-shadow: 0 0 0 1px rgb(20 20 19 / 5%);
-  color: var(--ink);
-  font-size: 14.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.turn-mark { margin-top: 6px; }
-.agent-body {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 12px;
-}
-.muted { color: var(--ink-3); font-size: 13.5px; line-height: 1.65; }
-.warn { color: var(--warn); font-size: 13px; }
-
-.running {
-  display: grid;
-  gap: 4px;
-  padding: 14px 16px;
-  border-radius: var(--radius-m);
-  background: var(--surface);
-  box-shadow: var(--ring-strong);
-}
-.running strong { font-size: 14px; font-weight: 500; color: var(--ink); }
-
-.inline-error {
-  padding: 12px 15px;
-  border-radius: var(--radius-m);
-  background: var(--danger-soft);
-  box-shadow: 0 0 0 1px rgb(181 51 51 / 16%);
-  color: var(--danger);
-  font-size: 13.5px;
-  line-height: 1.6;
-}
-
-.answer-tools {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-.tool-btn { min-height: 30px; padding: 0 10px; font-size: 12.5px; }
-.tools-gap { flex: 1; }
-.tools-label { margin-right: 4px; color: var(--ink-4); font-size: 12px; }
-.vote { width: 30px; min-height: 30px; padding: 0 !important; border-radius: 8px; }
-.vote.on { background: var(--brand-soft); color: var(--brand-ink); }
-
-.transcript-meta { color: var(--ink-3); font-size: 12.5px; }
-.transcript {
-  margin: 0;
-  padding: 20px 22px;
-  border-radius: var(--radius-l);
-  background: var(--surface);
-  box-shadow: var(--ring-strong);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: 400 14.5px/1.85 var(--font-sans);
-  color: var(--ink-2);
-}
-
-/* 底部双层悬浮 Composer（Claude.ai 灵魂组件） */
-.composer-shell {
-  position: sticky;
-  bottom: 0;
-  z-index: 3;
-  padding: 16px clamp(18px, 4.5vw, 48px) 18px;
-  background: linear-gradient(rgb(245 244 237 / 0%), var(--bg) 28%);
-}
-.composer-col {
-  width: min(720px, 100%);
-  margin: 0 auto;
-  display: grid;
-  gap: 8px;
-}
-.composer-box {
-  display: grid;
-  gap: 8px;
-  padding: 12px 12px 10px 16px;
-  border-radius: var(--radius-xl);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-composer);
-  transition: box-shadow 150ms var(--ease-out);
-}
-.composer-box:focus-within {
-  box-shadow: 0 0 0 1px var(--brand), 0 0 0 4px rgb(201 100 66 / 11%), 0 10px 28px rgb(20 20 19 / 5%);
-}
-.composer-box textarea {
-  width: 100%;
-  min-width: 0;
-  min-height: 36px;
-  max-height: 180px;
-  padding: 4px 4px 2px 0;
-  border: 0;
-  outline: 0;
-  resize: none;
-  overflow-y: auto;
-  background: transparent;
-  font-size: 14.5px;
-  line-height: 1.6;
-  color: var(--ink);
-}
-.composer-box textarea::placeholder { color: var(--ink-4); }
-
-.box-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.box-right { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-.bar-hint { color: var(--ink-4); font-size: 12px; }
-.char-count { color: var(--ink-4); font-size: 12px; }
-
-.modes { display: flex; flex-wrap: wrap; gap: 5px; }
-.mode {
-  min-height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--surface);
-  box-shadow: var(--ring-strong);
-  color: var(--ink-3);
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
-}
-.mode.on {
-  background: var(--brand-soft);
-  box-shadow: 0 0 0 1px rgb(201 100 66 / 45%);
-  color: var(--brand-ink);
-}
-@media (hover: hover) and (pointer: fine) {
-  .mode:not(.on):hover { background: var(--sand); color: var(--ink); }
-}
-
-.submit-btn { min-height: 34px; padding: 0 16px; border-radius: 10px; font-size: 13px; }
-.send-arrow {
-  width: 34px;
-  height: 34px;
-  margin-left: auto;
-  flex: none;
+  height: 32px;
   display: grid;
   place-items: center;
-  border: 0;
-  border-radius: 10px;
-  background: var(--brand);
-  color: var(--surface);
-  transition: background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+  color: var(--ink-3);
+  border-radius: 5px;
 }
-.send-arrow:active:not(:disabled) { transform: scale(0.95); }
-.send-arrow:disabled { background: var(--sand); color: var(--ink-4); }
-@media (hover: hover) and (pointer: fine) {
-  .send-arrow:hover:not(:disabled) { background: var(--brand-hover); }
+.panel-head .icon-button:last-child { margin-right: -7px; }
+.panel-head .icon-button:first-child { margin-left: -7px; }
+.inspector svg:not(.brand-mark) {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-
-.composer-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 6px;
-  color: var(--ink-4);
-  font-size: 12px;
-}
-
-/* Claude 书卷式 Markdown 正文排版（衬线标题 500 字重 + 宽裕行高 + 陶土时间戳胶囊） */
-.md {
-  max-width: 68ch;
-  font-size: 15.5px;
-  line-height: 1.78;
-  color: var(--ink-2);
+.inspector [aria-pressed="true"] { color: var(--brand); background: var(--brand-soft); box-shadow: inset 0 0 0 1px #667a4b; }
+.scroll-area {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline-offset: -2px;
+  padding: 16px calc(var(--gutter) + 4px);
   overflow-wrap: anywhere;
 }
-.md :deep(h1),
-.md :deep(h2),
-.md :deep(h3) {
-  margin: 24px 0 8px;
-  color: var(--ink);
-  font-weight: 600;
-  line-height: 1.38;
-}
-.md :deep(h1) { font-family: var(--font-serif); font-size: 24px; font-weight: 500; }
-.md :deep(h2) { font-family: var(--font-sans); font-size: 16.5px; font-weight: 600; }
-.md :deep(h3) { font-family: var(--font-sans); font-size: 15px; font-weight: 600; }
-.md > :deep(:first-child) { margin-top: 0; }
-.md > :deep(h1:first-child),
-.md > :deep(h2:first-child) {
-  margin-bottom: 12px;
-  font-family: var(--font-serif);
-  font-size: 25px;
-  font-weight: 500;
-  line-height: 1.3;
-}
-.md :deep(p) { margin: 0 0 12px; }
-.md :deep(ul),
-.md :deep(ol) { margin: 0 0 12px; padding-left: 20px; }
-.md :deep(li) { margin: 5px 0; }
-.md :deep(li::marker) { color: var(--ink-4); }
-.md :deep(strong) { color: var(--ink); font-weight: 600; }
-.md :deep(em) { font-style: normal; color: var(--ink); font-weight: 500; }
-.md :deep(code) {
-  padding: 1.5px 6px;
+.clips-view { padding: 13px var(--gutter) 0; }
+.clip {
+  width: 100%;
+  min-height: 89px;
+  text-align: left;
+  padding: 13px 14px;
+  gap: 14px;
   border-radius: 6px;
-  background: var(--sand);
-  color: var(--ink);
-  font: 13px/1.5 var(--font-mono);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
-.md :deep(pre) {
-  padding: 14px 16px;
-  border-radius: var(--radius-m);
+.clip[aria-current] { background: var(--brand-soft); box-shadow: inset 0 0 0 1px #586348; }
+.clock { font: 600 16px/1.2 var(--font-mono); min-width: 53px; color: var(--brand); flex: none; }
+.clip-body { flex: 1; min-width: 0; }
+.clip-heading { gap: 8px; }
+.clip-heading strong { font-size: 16px; font-weight: 600; }
+.source { gap: 4px; flex: none; color: #cdd1d7; margin-left: auto; font-size: 12px; }
+.inspector .source svg { width: 15px; height: 15px; }
+.excerpt { display: block; margin-top: 6px; color: #c2c7ca; font-size: 14px; }
+.empty { padding: 20px 8px; color: var(--ink-3); text-align: center; }
+.empty p { margin-bottom: 15px; }
+
+.ask {
+  flex: none;
+  gap: 10px;
+  padding: 8px 9px 8px 13px;
+  min-height: 47px;
+  margin: 12px var(--gutter) 16px;
+  border: 1px solid #43474b;
+  border-radius: 6px;
+  background: #151719;
+}
+.ask:focus-within { border-color: var(--brand); }
+.ask textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 80px;
+  border: 0;
+  padding: 0;
+  line-height: 1.5;
+  outline: none;
+  resize: none;
+  background: transparent;
+  field-sizing: content;
+}
+.ask textarea::placeholder { color: var(--ink-3); }
+.send { width: 29px; min-height: 29px; height: 29px; padding: 0; flex: none; }
+.running { gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.running .muted { margin-top: 5px; }
+.muted { color: var(--ink-3); font-size: 13px; line-height: 1.65; }
+.warning, .error { margin-bottom: 12px; color: var(--warn); font-size: 13px; }
+.error { color: var(--danger); }
+.transcript { white-space: pre-wrap; margin: 12px 0 0; font: 15px/1.8 var(--font-sans); color: var(--ink-2); }
+.compose { display: grid; gap: 10px; }
+.form-row, .mode-title { font-weight: 600; }
+.form-row { justify-content: space-between; }
+.form-row .muted { font-size: 12px; font-weight: 400; }
+.compose textarea { resize: vertical; min-height: 90px; line-height: 1.6; }
+.presets, .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.presets .btn, .modes button { min-height: 34px; padding: 0 3px; font-size: 13px; }
+.mode-title { margin-top: 10px; }
+.modes { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.modes button { color: var(--ink-3); border-radius: 5px; box-shadow: inset 0 0 0 1px var(--line-strong); }
+.compose-foot { padding: 10px calc(var(--gutter) + 4px) 16px; }
+.compose-foot .btn { width: 100%; min-height: 40px; }
+
+.note-head { gap: 4px; margin: -4px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.note-head .muted { margin-right: auto; }
+.note-head .btn, .answer-tools .btn, .panel-head .btn { min-height: 32px; padding: 0 8px; font-size: 13px; }
+.note-head .btn:first-of-type { color: var(--brand); }
+.answer-tools { gap: 5px; padding: 14px 0 5px; border-top: 1px solid var(--line); }
+.inverted { transform: rotate(180deg); }
+.reply + .reply, .follow-ups .running { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 16px; }
+.reply h3 { color: var(--ink); font-size: 16px; line-height: 1.6; margin: 0 0 12px; white-space: pre-wrap; }
+.md { color: var(--ink-2); line-height: 1.8; font-size: 14px; }
+.md :deep(h1), .md :deep(h2), .md :deep(h3) {
+  margin: 19px 0 7px;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.5;
+}
+.md :deep(h1), .md > :deep(h2:first-child) { font-size: 19px; }
+.md > :deep(:first-child) { margin-top: 0; }
+.md :deep(p), .md :deep(ul), .md :deep(ol) { margin: 0 0 12px; }
+.md :deep(ul), .md :deep(ol) { padding-left: 20px; }
+.md :deep(li) { margin: 6px 0; }
+.md :deep(li::marker) { color: var(--ink-4); }
+.md :deep(strong) { color: var(--ink); }
+.md :deep(pre), .md :deep(blockquote) {
+  margin: 0 0 12px;
+  padding: 10px 13px;
+  border-radius: 6px;
   background: var(--surface);
-  box-shadow: var(--ring-strong);
   overflow-x: auto;
 }
-.md :deep(pre code) { padding: 0; background: none; }
-/* 引用块：暖象牙底 + 轻描边，严禁左侧竖线（P-38） */
-.md :deep(blockquote) {
-  margin: 0 0 14px;
-  padding: 10px 14px;
-  border-radius: var(--radius-m);
-  background: var(--surface);
-  box-shadow: var(--ring-strong);
-  color: var(--ink-3);
-  font-size: 13.5px;
-}
-.md :deep(blockquote p:last-child) { margin-bottom: 0; }
-.md :deep(table) { width: 100%; margin: 0 0 14px; border-collapse: collapse; font-size: 13.5px; }
-.md :deep(th),
-.md :deep(td) { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-.md :deep(th) { color: var(--ink); font-weight: 500; }
-.md :deep(a) { color: var(--brand); text-underline-offset: 3px; }
-
-/* 标志性记忆点：陶土暖橙时间戳胶囊 */
+.md :deep(blockquote p:last-child) { margin: 0; }
+.md :deep(code) { background: var(--surface); padding: 2px 4px; border-radius: 3px; font: 13px var(--font-mono); }
+.md :deep(pre code) { padding: 0; }
+.md :deep(table) { display: block; overflow-x: auto; margin: 0 0 14px; border-collapse: collapse; font-size: 13px; }
+.md :deep(th), .md :deep(td) { min-width: 6em; padding: 7px; border: 1px solid var(--line); text-align: left; }
+.md :deep(th) { color: var(--ink); background: var(--surface); }
 .md :deep(a[href^="#video-t="]) {
   display: inline-flex;
   align-items: center;
+  margin: 0 2px;
+  padding: 3px 6px;
   gap: 5px;
-  margin: 0 3px;
-  padding: 1px 8px 1px 7px;
-  border-radius: 999px;
+  border-radius: 4px;
+  font: 600 13px/1.2 var(--font-mono);
+  color: var(--brand);
   background: var(--brand-soft);
-  box-shadow: 0 0 0 1px rgb(201 100 66 / 22%);
-  color: var(--brand-ink);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
   text-decoration: none;
-  vertical-align: 1px;
-  transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
-.md :deep(a[href^="#video-t="])::before {
-  content: "";
-  border-left: 5.5px solid currentColor;
-  border-top: 3.5px solid transparent;
-  border-bottom: 3.5px solid transparent;
-}
-@media (hover: hover) and (pointer: fine) {
-  .md :deep(a[href^="#video-t="]:hover) {
-    background: var(--brand);
-    box-shadow: 0 0 0 1px var(--brand);
-    color: var(--surface);
-  }
-}
-
-.md.streaming > :deep(:last-child)::after {
+.md :deep(a[href^="#video-t="])::before { content: ""; border-left: 5px solid; border-block: 4px solid transparent; }
+.md :deep(a[aria-current="time"]) { background: var(--brand); color: var(--bg); }
+.md[aria-busy="true"] > :deep(:last-child)::after {
   content: "";
   display: inline-block;
-  width: 7px;
-  height: 1.05em;
-  margin-left: 3px;
-  border-radius: 2px;
-  background: var(--brand);
+  width: 6px;
+  height: 1em;
   vertical-align: -2px;
+  margin-left: 4px;
+  background: var(--brand);
   animation: caret 1s steps(2, start) infinite;
 }
-.cite-meta {
-  color: var(--ink-3);
-  font-size: 12.5px;
-}
-
 @keyframes caret { to { visibility: hidden; } }
-
-@media (max-width: 1279px) {
-  .thread-wrap { min-height: calc(100dvh - 54px); }
-  .thread-head { top: 54px; }
-  .panel-toggle { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .md[aria-busy="true"] > :deep(:last-child)::after { animation: none; }
 }
-@media (max-width: 860px) {
-  .thread-wrap { min-height: auto; }
-  .thread-head { flex-wrap: wrap; padding: 10px 14px; }
-  .head-actions { width: 100%; overflow-x: auto; }
-  .turn { gap: 10px; }
-  .bubble-user { max-width: 90%; }
-  .bar-hint { display: none; }
-  .composer-foot span:first-child { display: none; }
+@media (hover: hover) {
+  .tabs button:hover { color: var(--ink); }
+  .clip:not([aria-current]):hover, .icon-button:not([aria-pressed="true"]):hover, .modes button[aria-pressed="false"]:hover {
+    background: var(--line);
+    color: var(--ink);
+  }
+  .md :deep(a[href^="#video-t="]:hover) { background: var(--brand); color: var(--bg); }
+}
+@media (max-width: 780px) {
+  .inspector { --gutter: 12px; border-left: 0; }
+  .panel-head { height: 48px; }
+  .clips-view { padding: 11px 9px 0; }
+  .ask { margin: 8px 12px max(10px, env(safe-area-inset-bottom)); padding-block: 6px; min-height: 43px; }
+  .ask textarea, .compose textarea { font-size: 16px; }
+  .ask textarea::placeholder { font-size: 14px; }
+}
+@container inspector (max-width: 399px) {
+  .tabs { gap: 18px; }
+  .clip { gap: 9px; padding: 9px 10px; min-height: 67px; }
+  .clip-heading strong, .clock { font-size: 15px; }
+  .excerpt { margin-top: 4px; font-size: 13px; }
+}
+@container inspector (max-width: 354px) {
+  .tabs { gap: 13px; }
+  .tabs button { font-size: 14px; }
+  .clip { padding-inline: 8px; }
+  .clock { min-width: 45px; }
+}
+@container inspector (max-height: 365px) {
+  .clip { min-height: 65px; padding-block: 8px; }
+  .excerpt { margin-top: 3px; }
+  .compose-foot { padding-block: 6px 10px; }
 }
 </style>

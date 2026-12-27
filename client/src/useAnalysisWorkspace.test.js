@@ -21,10 +21,10 @@ beforeEach(() => {
   setAuthToken('token')
 })
 
-function setup() {
+function setup(demoMode = false) {
   const starts = []
   const workspace = useAnalysisWorkspace({
-    demoMode: false,
+    demoMode,
     taskStreams: { has: () => false, start: (...args) => starts.push(args), stopMedia() {} },
     showMessage() {}, refreshMediaList: async () => {}, findMediaItem: () => item
   })
@@ -52,6 +52,78 @@ test('late history cannot replace a new submission and old metadata is cleared',
   assert.equal(workspace.sidebar.value.feedback, null)
   assert.equal(workspace.sidebar.value.plan, null)
   assert.equal(workspace.starts.length, 1)
+})
+
+test('a late submission keeps its stream without invalidating the timeline of another video', async () => {
+  const submission = deferred()
+  const timelineStarted = deferred()
+  const timeline = deferred()
+  const clips = { waveform: [5, 60], evidence: [{ timestampMs: 128500 }] }
+  globalThis.fetch = async url => {
+    const { pathname, searchParams } = new URL(url, 'http://localhost')
+    if (pathname === '/analysis/ai') return submission.promise
+    if (pathname === '/analysis/analysis-status') {
+      return json(searchParams.get('id') === '7'
+        ? { state: 'NOT_STARTED' }
+        : { state: 'COMPLETED', result: 'report B' })
+    }
+    if (pathname === '/analysis/timeline') {
+      timelineStarted.resolve()
+      return timeline.promise
+    }
+    if (pathname === '/analysis/agent-plan') return json({ tasks: ['task B'] })
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  const submitting = workspace.submitAgent()
+  workspace.closeSidebar()
+  const opening = workspace.openAgent({ id: 8, filename: 'another.mp4' })
+  await timelineStarted.promise
+  submission.resolve(json(null))
+  await submitting
+  assert.equal(workspace.starts.length, 1)
+  const [id, type, , , onEvent] = workspace.starts[0]
+  assert.equal(id, item.id)
+  assert.equal(type, 'ai')
+  await onEvent({ state: 'COMPLETED', result: 'report A' })
+  timeline.resolve(json(clips))
+  await opening
+  assert.equal(workspace.sidebar.value.mediaId, 8)
+  assert.equal(workspace.sidebar.value.content, 'report B')
+  assert.deepEqual(workspace.sidebar.value.timeline, clips)
+  assert.deepEqual(workspace.sidebar.value.plan, { tasks: ['task B'] })
+})
+
+test('a new analysis uses the routed mode for its draft, stream and completed timeline', async () => {
+  const clips = { waveform: [90], evidence: [{ timestampMs: 2900 }] }
+  let timelineParams
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/analysis-status')) return json({ state: 'NOT_STARTED' })
+    if (url.startsWith('/analysis/route')) return json({ mode: 'REVIEW', reason: '核验' })
+    if (url.startsWith('/analysis/timeline')) {
+      timelineParams = new URLSearchParams(url.split('?')[1])
+      return json(clips)
+    }
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  workspace.sidebar.value.analysisMode = 'AUTO'
+  workspace.sidebar.value.goal = '  核验结论  '
+  await workspace.submitAgent()
+  const [, , scope, , onEvent] = workspace.starts[0]
+  assert.equal(scope, 'REVIEW:核验结论')
+  assert.equal(localStorage.getItem('folio:mode:7'), 'REVIEW')
+  assert.equal(localStorage.getItem('folio:goal:7'), '核验结论')
+  await onEvent({ state: 'PROCESSING', stage: 'PLANNER' })
+  assert.equal(workspace.sidebar.value.stage, 'PLANNER')
+  assert.equal(timelineParams, undefined)
+  await onEvent({ state: 'COMPLETED', result: 'new report' })
+  assert.equal(timelineParams.get('goal'), '核验结论')
+  assert.equal(timelineParams.get('mode'), 'REVIEW')
+  assert.deepEqual(workspace.sidebar.value.timeline, clips)
+  assert.equal(workspace.sidebar.value.content, 'new report')
 })
 
 test('logout during submission cannot restart task streams', async () => {
@@ -159,6 +231,64 @@ test('streamed follow-up tokens append to the report and record citation support
   assert.equal(workspace.sidebar.value.followUp, '')
 })
 
+test('a new goal drops old citations, follow-ups and late searches while keeping the media and draft', async () => {
+  const workspace = await openCompleted(() => sse(
+    frame('token', { text: 'previous answer [00:02]' }),
+    frame('done', { citations: [{}], supportRate: 1 })
+  ))
+  const panel = workspace.sidebar.value
+  panel.followUp = 'previous question'
+  await workspace.submitFollowUp()
+  panel.timeline = { evidence: [{ timestampMs: 2000 }] }
+  panel.playbackUrl = 'https://example.com/video.mp4'
+  panel.goal = 'original goal'
+  panel.analysisMode = 'LEARNING'
+  panel.followUp = 'unsent question'
+  const evidence = deferred()
+  globalThis.fetch = async () => evidence.promise
+  panel.evidenceQuery = 'old search'
+  const searching = workspace.searchEvidence()
+  workspace.startNewAnalysis()
+  evidence.resolve(json([{ snippet: 'stale' }]))
+  await searching
+  assert.equal(panel.mode, 'compose')
+  assert.equal(panel.content, '')
+  assert.equal(panel.timeline, null)
+  assert.equal(panel.followUp, '')
+  assert.deepEqual(panel.followUpMeta, [])
+  assert.equal(panel.evidenceQuery, '')
+  assert.equal(panel.evidenceLoading, false)
+  assert.deepEqual(panel.evidenceResults, [])
+  assert.equal(panel.playbackUrl, 'https://example.com/video.mp4')
+  assert.equal(panel.goal, 'original goal')
+  assert.equal(panel.analysisMode, 'LEARNING')
+})
+
+test('opening the transcript clears the previous report and keeps the current playback', async () => {
+  const workspace = setup(true)
+  await workspace.openAgent({ id: 1001, filename: 'demo.mp4' })
+  const panel = workspace.sidebar.value
+  assert.ok(panel.timeline.evidence.length)
+  panel.followUp = 'old question'
+  panel.followUpMeta = [{ citations: 1 }]
+  panel.playbackUrl = 'https://example.com/video.mp4'
+  await workspace.transcribe(panel.mediaId)
+  assert.equal(panel.type, 'text')
+  assert.equal(panel.mediaId, 1001)
+  assert.equal(panel.playbackUrl, 'https://example.com/video.mp4')
+  assert.equal(panel.timeline, null)
+  assert.equal(panel.followUp, '')
+  assert.deepEqual(panel.followUpMeta, [])
+  assert.ok(panel.content)
+  panel.playbackUrl = 'https://example.com/refreshed.mp4'
+  await workspace.returnToAnalysis({ id: 1001 })
+  assert.equal(panel.type, 'ai')
+  assert.equal(panel.followUp, 'old question')
+  assert.deepEqual(panel.followUpMeta, [{ citations: 1 }])
+  assert.ok(panel.timeline.evidence.length)
+  assert.equal(panel.playbackUrl, 'https://example.com/refreshed.mp4')
+})
+
 test('a follow-up stream error rolls back the partial answer and keeps the question', async () => {
   const workspace = await openCompleted(() => sse(
     frame('token', { text: '半截回答' }),
@@ -195,6 +325,8 @@ test('a late follow-up from the previous plan cannot append to a revision of the
   }
   const workspace = setup()
   await workspace.openAgent(item)
+  workspace.sidebar.value.timeline = { evidence: [{ timestampMs: 127800 }] }
+  workspace.sidebar.value.evidenceResults = [{ snippet: 'old hit' }]
   workspace.sidebar.value.followUp = 'old plan question'
   const asking = workspace.submitFollowUp()
   workspace.sidebar.value.planDraft = ['new task']
@@ -202,9 +334,43 @@ test('a late follow-up from the previous plan cannot append to a revision of the
   answer.resolve(json('late old answer'))
   await asking
   assert.equal(workspace.sidebar.value.content, '')
+  assert.equal(workspace.sidebar.value.timeline, null)
+  assert.equal(workspace.sidebar.value.followUp, '')
+  assert.deepEqual(workspace.sidebar.value.evidenceResults, [])
+  assert.deepEqual(workspace.sidebar.value.plan.tasks, ['new task'])
   assert.equal(workspace.sidebar.value.loading, true)
   assert.equal(workspace.sidebar.value.followUpLoading, false)
   assert.equal(workspace.sidebar.value.rerunLoading, false)
+})
+
+test('a rejected plan revision preserves the existing report and edited tasks', async () => {
+  const workspace = await openCompleted()
+  const panel = workspace.sidebar.value
+  panel.timeline = { evidence: [{ timestampMs: 3000 }] }
+  panel.followUp = 'unfinished question'
+  workspace.startPlanEdit()
+  panel.planDraft = ['edited task']
+  globalThis.fetch = async () => new Response('revision rejected', { status: 409 })
+  await workspace.rerunWithPlan()
+  assert.equal(panel.content, '## 结论\n原报告')
+  assert.equal(panel.followUp, 'unfinished question')
+  assert.equal(panel.timeline.evidence[0].timestampMs, 3000)
+  assert.deepEqual(panel.planDraft, ['edited task'])
+  assert.equal(panel.editingPlan, true)
+  assert.equal(panel.rerunLoading, false)
+  assert.equal(workspace.starts.length, 0)
+})
+
+test('the demo does not migrate or overwrite real drafts sharing a media id', async () => {
+  localStorage.setItem('dovideo:goal:1001', 'real goal')
+  localStorage.setItem('dovideo:mode:1001', 'REVIEW')
+  const workspace = setup(true)
+  await workspace.openAgent({ id: 1001, filename: 'demo.mp4' })
+  workspace.closeSidebar()
+  assert.equal(localStorage.getItem('dovideo:goal:1001'), 'real goal')
+  assert.equal(localStorage.getItem('dovideo:mode:1001'), 'REVIEW')
+  assert.equal(localStorage.getItem('folio:goal:1001'), null)
+  assert.equal(localStorage.getItem('folio:mode:1001'), null)
 })
 
 test('legacy dovideo draft keys migrate smoothly to folio keys on open', async () => {

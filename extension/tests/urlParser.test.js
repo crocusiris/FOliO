@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isSameVideo, isValidHttpUrl, normalizeHttpUrl, parseVideoUrl, videoKey, withTimestamp } from '../lib/urlParser.js'
+import { isSameVideo, isValidHttpUrl, normalizeHttpUrl, parseVideoUrl, sourcePreview, videoKey, withTimestamp } from '../lib/urlParser.js'
 
 test('识别 B 站视频页并保留查询参数', () => {
   const parsed = parseVideoUrl('https://www.bilibili.com/video/BV1xx411c7mD?p=2&spm_id_from=333')
@@ -147,4 +147,21 @@ test('自动抓取抖音视频、弹窗和短链，排除用户主页和不支�
   }
   assert.equal(parseVideoUrl('www.douyin.com/user/abc').ok, false)
   assert.equal(parseVideoUrl('v.douyin.com/').ok, false)
+})
+
+test('侧栏预览保留对应标题，更换视频或分 P 后清除旧标题', () => {
+  const tab = { url: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2', title: ' 第二节 ' }
+  assert.deepEqual(sourcePreview(tab.url + '&t=80', tab), { source: 'B 站 · P2', title: '第二节' })
+  assert.deepEqual(sourcePreview('BV1xx411c7mD', tab), { source: 'B 站', title: '从链接导入视频' })
+  assert.equal(sourcePreview('youtu.be/dQw4w9WgXcQ', tab).source, 'YouTube')
+  assert.equal(sourcePreview('https://v.douyin.com/Ab-cD/', tab).source, '抖音')
+  assert.equal(sourcePreview('', tab).title, '导入视频')
+})
+
+test('短链须精确匹配标题，输入直链时仅展示域名', () => {
+  const tab = { url: 'https://b23.tv/abcd', title: '片段' }
+  assert.deepEqual(sourcePreview(tab.url, tab), { source: 'B 站', title: '片段' })
+  assert.equal(sourcePreview('https://b23.tv/efgh', tab).title, '从链接导入视频')
+  assert.deepEqual(sourcePreview('https://example.org/example.mp4?token=123'),
+    { source: 'example.org', title: '从链接导入视频' })
 })

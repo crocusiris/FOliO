@@ -5,6 +5,7 @@ import com.folio.common.Result;
 import com.folio.dto.AgentFeedback;
 import com.folio.dto.AgentState;
 import com.folio.dto.AnalysisMode;
+import com.folio.dto.AnalysisResult;
 import com.folio.dto.RouteDecision;
 import com.folio.dto.RouteRequest;
 import com.folio.dto.TaskStatus;
@@ -256,6 +257,22 @@ public class AnalysisController {
         mediaService.requireOwnedMedia(id, userId);
         return Result.ok(checkpointService.loadPlan(
                 id, normalizeText(goal, "分析目标"), AnalysisMode.fromRequest(mode)));
+    }
+
+    public record Timeline(List<Integer> waveform, List<AnalysisResult.Evidence> evidence) {}
+
+    @GetMapping("/timeline")
+    public Result<Timeline> timeline(
+            @RequestParam Long id,
+            @RequestParam String goal,
+            @RequestParam(required = false) String mode,
+            @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+        mediaService.requireOwnedMedia(id, userId);
+        var state = checkpointService.loadResult(id, normalizeText(goal, "分析目标"), AnalysisMode.fromRequest(mode));
+        var context = checkpointService.loadContext(id);
+        return Result.ok(new Timeline(
+                context == null ? List.of() : context.waveform(),
+                state == null || state.result() == null ? List.of() : state.result().evidence()));
     }
 
     @GetMapping("/analysis-status")

@@ -395,7 +395,7 @@ public class AiService {
                         segment.evidenceFrames().isEmpty()
                                 ? java.util.List.of()
                                 : java.util.List.of(targetSource + "#timestampMs=" + segment.startMs())))
-                .toList());
+                .toList(), sourceContext.waveform());
     }
 
     private String contextualQuestion(String originalGoal, AgentState previous, String question, List<String> history, String evidenceSummary) {

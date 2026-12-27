@@ -153,7 +153,8 @@ public class VideoContextService {
                 BranchResult<TranscriptSegment> transcriptResult = awaitBranch(transcriptFuture, deadline);
                 BranchResult<FramePart> frameResult = awaitBranch(frameFuture, deadline);
                 return finishContext(
-                        videoPath, userGoal, traceId, transcriptResult, frameResult, uploadedEvidenceFrames);
+                        videoPath, userGoal, traceId, transcriptResult, frameResult, uploadedEvidenceFrames,
+                        workDir.resolve("audio"));
             } catch (TimeoutException e) {
                 cleanupWorkDir = cancelBranches(branchesFinished, transcriptFuture, frameFuture);
                 throw new IllegalStateException("VideoContext 分支处理超过总时间预算", e);
@@ -225,7 +226,8 @@ public class VideoContextService {
                                        String traceId,
                                        BranchResult<TranscriptSegment> transcriptResult,
                                        BranchResult<FramePart> frameResult,
-                                       List<String> uploadedEvidenceFrames) {
+                                       List<String> uploadedEvidenceFrames,
+                                       Path audioDir) {
         if (transcriptResult.failed() && frameResult.failed()) {
             IllegalStateException failure = new IllegalStateException(
                     "ASR 和 OCR 分支均失败", transcriptResult.error());
@@ -244,7 +246,7 @@ public class VideoContextService {
         }
         List<VideoContext.VideoSegment> segments = merge(transcriptResult.items(), frameResult.items());
         if (segments.isEmpty()) throw new IllegalStateException("视频未解析出有效语音或画面文字");
-        return new VideoContext(videoPath, userGoal, segments);
+        return new VideoContext(videoPath, userGoal, segments, AudioWaveform.read(audioDir));
     }
 
     private <T> Future<BranchResult<T>> submitBranch(

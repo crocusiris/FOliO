@@ -22,6 +22,7 @@ class Element {
       remove: (...names) => names.forEach(name => this.classList.toggle(name, false))
     }
   }
+  scrollIntoView() {}
   addEventListener(name, handler) { this.handlers.set(name, handler) }
   replaceChildren(...children) { this.children = children }
   append(...children) { this.children.push(...children) }

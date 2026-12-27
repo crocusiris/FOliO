@@ -36,7 +36,7 @@ function renderDocumentTitle(section, context) {
   return heading
 }
 
-/** 章节卡片：左侧强调色竖线 + 标题 + 内容。 */
+/** 章节卡片由标题和正文组成。 */
 function renderCard(section, context) {
   const card = context.doc.createElement('section')
   card.className = 'card'
@@ -126,7 +126,7 @@ function renderToken(token, context) {
       button.className = 'timestamp'
       button.dataset.seconds = String(token.seconds)
       button.textContent = token.label
-      button.title = `跳到视频 ${token.label}`
+      button.title = onSeek ? `跳到视频 ${token.label}` : `视频位置 ${token.label}`
       if (onSeek) button.addEventListener('click', () => onSeek(token.seconds))
       else button.disabled = true
       return button

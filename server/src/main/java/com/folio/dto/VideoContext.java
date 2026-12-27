@@ -8,11 +8,17 @@ import java.util.List;
 public record VideoContext(
         String source,
         String userGoal,
-        List<VideoSegment> segments
+        List<VideoSegment> segments,
+        List<Integer> waveform
 ) {
+    public VideoContext(String source, String userGoal, List<VideoSegment> segments) {
+        this(source, userGoal, segments, List.of());
+    }
+
     public VideoContext {
         if (source == null || source.isBlank()) throw new IllegalArgumentException("video source is required");
         userGoal = userGoal == null ? "" : userGoal.trim();
+        waveform = waveform == null ? List.of() : List.copyOf(waveform);
         segments = segments == null ? List.of() : List.copyOf(segments);
     }
 

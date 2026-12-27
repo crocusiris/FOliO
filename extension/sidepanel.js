@@ -1,10 +1,11 @@
 import { API_BASE } from './lib/config.js'
-import { normalizeHttpUrl, isSameVideo, parseVideoUrl, withTimestamp } from './lib/urlParser.js'
+import { normalizeHttpUrl, isSameVideo, parseVideoUrl, sourcePreview, videoKey, withTimestamp } from './lib/urlParser.js'
 import { consumeTaskStream } from './lib/sseParser.js'
 import { renderResult } from './lib/markdownView.js'
 import { ANALYSIS_STAGES, analysisStageLabelOf, analysisStageOf } from './lib/stageProgress.js'
 
 const TOKEN_KEY = 'authToken'
+const DISPLAY_NAME_KEY = 'displayName'
 const DEFAULT_GOAL = '理解视频核心内容，提炼关键结论，并给出带时间戳的证据和可执行建议'
 const MAX_RECONNECT = 3
 const STAGES = ANALYSIS_STAGES
@@ -12,6 +13,13 @@ const STAGES = ANALYSIS_STAGES
 const $ = id => document.getElementById(id)
 const els = {
   topStatus: $('top-status'),
+  account: $('account'),
+  accountName: $('account-name'),
+  avatar: $('avatar'),
+  source: $('source'),
+  sourceTitle: $('source-title'),
+  taskTitle: $('task-title'),
+  progress: $('progress'),
   notice: $('notice'),
   loginView: $('login-view'),
   loginForm: $('login-form'),
@@ -37,18 +45,28 @@ let noticeTimer = null
 let lastProgressStage = null
 let operationVersion = 0
 let sourceVideoUrl = ''
+let capturedTab = null
 
 async function getToken() {
   const data = await chrome.storage.local.get(TOKEN_KEY)
   return data[TOKEN_KEY] || null
 }
 
-async function setToken(token) {
-  await chrome.storage.local.set({ [TOKEN_KEY]: token })
+function displayAccount(name = '') {
+  els.accountName.textContent = name || '已登录'
+  els.avatar.textContent = Array.from(name)[0] || ''
+  els.avatar.hidden = !name
 }
 
 async function clearToken() {
-  await chrome.storage.local.remove(TOKEN_KEY)
+  await chrome.storage.local.remove([TOKEN_KEY, DISPLAY_NAME_KEY])
+}
+
+function updatePreview() {
+  const { source, title } = sourcePreview(els.videoUrl.value, capturedTab)
+  els.source.textContent = source
+  els.sourceTitle.textContent = title
+  els.sourceTitle.title = title
 }
 
 function isEnvelope(payload) {
@@ -125,6 +143,7 @@ function showNotice(text, isError = false) {
   els.notice.textContent = text
   els.notice.classList.toggle('error', isError)
   els.notice.hidden = false
+  els.notice.scrollIntoView({ block: 'nearest' })
   if (!isError) {
     noticeTimer = setTimeout(() => {
       els.notice.hidden = true
@@ -133,16 +152,21 @@ function showNotice(text, isError = false) {
 }
 
 function showView(name) {
+  els.notice.hidden = true
+  els.account.hidden = name !== 'ready'
+  els.topStatus.classList.remove('error')
   if (name !== 'running') setTopStatus('')
   els.loginView.hidden = name !== 'login'
   els.readyView.hidden = name !== 'ready'
   els.runningView.hidden = name !== 'running'
+  if (name === 'ready') updatePreview()
 }
 
 function setBusy(busy) {
   els.submitBtn.disabled = busy
   els.grabBtn.disabled = busy
   els.loginSubmit.disabled = busy
+  els.loginSubmit.textContent = busy && !els.loginView.hidden ? '正在登录…' : '登录'
 }
 
 function renderStageList() {
@@ -158,13 +182,15 @@ function markStages(currentStage, failed = false) {
   const currentIndex = STAGES.findIndex(([key]) => key === currentStage)
   for (const li of els.stageList.children) {
     const index = STAGES.findIndex(([key]) => key === li.dataset.stage)
-    li.classList.toggle('done', !failed && currentIndex >= 0 && index < currentIndex)
+    li.classList.toggle('done', currentIndex >= 0 && index < currentIndex)
     li.classList.toggle('active', !failed && index === currentIndex)
     li.classList.toggle('failed', failed && index === currentIndex)
   }
 }
 
 function resetRunningView() {
+  els.progress.open = true
+  els.taskTitle.textContent = els.sourceTitle.textContent
   els.statusMessage.textContent = ''
   els.result.replaceChildren()
   els.result.className = 'result'
@@ -184,15 +210,20 @@ function setTopStatus(text) {
 }
 
 function finishRunning({ failed, text }) {
+  const canSeek = Boolean(videoKey(sourceVideoUrl))
   els.result.replaceChildren()
+  els.progress.open = failed
+  els.topStatus.classList.toggle('error', failed)
   if (failed) {
     // 失败信息是后端给的纯文本，直接作为文本节点放入，不做 Markdown 解析。
     els.result.textContent = text
   } else {
-    els.result.append(renderResult(text, { onSeek: seekTo }))
+    els.result.append(renderResult(text, { onSeek: canSeek ? seekTo : null }))
   }
   els.result.className = `result visible${failed ? ' failed' : ''}`
-  els.statusMessage.textContent = ''
+  els.statusMessage.textContent = !failed && !canSeek
+    ? '此链接仅支持查看时间戳。使用 B 站完整视频页或 YouTube 链接可回放原片。'
+    : ''
   els.backBtn.hidden = false
   setBusy(false)
   setTopStatus(failed ? '分析失败' : '分析完成')
@@ -205,6 +236,7 @@ function finishRunning({ failed, text }) {
  */
 async function seekTo(seconds) {
   try {
+    els.notice.hidden = true
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
     if (!tab?.url || !isSameVideo(tab.url, sourceVideoUrl)) {
       showNotice('当前标签页不是本次分析的视频，无法跳转', true)
@@ -321,7 +353,7 @@ async function prefillFromActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   if (!tab?.url) return null
   const parsed = parseVideoUrl(tab.url)
-  return parsed.ok ? parsed.url : null
+  return parsed.ok ? { url: parsed.url, title: tab.title } : null
 }
 
 async function enterReadyView({ silentPrefill = false } = {}) {
@@ -330,10 +362,12 @@ async function enterReadyView({ silentPrefill = false } = {}) {
   showView('ready')
   if (!els.goal.value) els.goal.value = DEFAULT_GOAL
   try {
-    const url = await prefillFromActiveTab()
+    const tab = await prefillFromActiveTab()
     if (version !== operationVersion || els.readyView.hidden || els.videoUrl.value !== previousUrl) return
-    if (url) {
-      els.videoUrl.value = url
+    if (tab) {
+      capturedTab = tab
+      els.videoUrl.value = tab.url
+      updatePreview()
       if (!silentPrefill) showNotice('已抓取当前页视频链接')
     } else if (!silentPrefill) {
       showNotice('未能识别当前页面的视频链接，请手动粘贴', true)
@@ -364,6 +398,7 @@ async function submitAnalysis() {
   const version = ++operationVersion
   sourceVideoUrl = url
   els.videoUrl.value = url
+  updatePreview()
   setBusy(true)
   showView('running')
   resetRunningView()
@@ -435,7 +470,9 @@ async function handleLogin(event) {
     })
     if (version !== operationVersion) return
     if (!data?.token) throw new Error('登录接口未返回有效令牌')
-    await setToken(data.token)
+    const displayName = data.userInfo?.nickname || data.userInfo?.username || username
+    await chrome.storage.local.set({ [TOKEN_KEY]: data.token, [DISPLAY_NAME_KEY]: displayName })
+    displayAccount(displayName)
     els.loginPassword.value = ''
     await enterReadyView({ silentPrefill: true })
   } catch (error) {
@@ -456,6 +493,10 @@ async function init() {
   }
 
   els.loginForm.addEventListener('submit', handleLogin)
+  els.videoUrl.addEventListener('input', () => {
+    els.notice.hidden = true
+    updatePreview()
+  })
   els.grabBtn.addEventListener('click', () => enterReadyView())
   els.submitBtn.addEventListener('click', submitAnalysis)
   els.backBtn.addEventListener('click', () => {
@@ -465,7 +506,9 @@ async function init() {
     showView('ready')
   })
 
-  if (await getToken()) {
+  const account = await chrome.storage.local.get([TOKEN_KEY, DISPLAY_NAME_KEY])
+  if (account[TOKEN_KEY]) {
+    displayAccount(account[DISPLAY_NAME_KEY])
     await enterReadyView({ silentPrefill: true })
   } else {
     showView('login')

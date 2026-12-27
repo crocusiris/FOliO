@@ -1,96 +1,86 @@
 <template>
-  <div
-    class="shell"
-    :class="{
-      'is-home': !workspaceOpen,
-      'rail-open': railOpen,
-      'rail-collapsed': railCollapsed && !isNarrow,
-      'side-collapsed': workspaceOpen && !panelOpen && !isNarrow
-    }"
-  >
-    <aside class="shell-rail" :inert="(isNarrow && !railOpen) || (!isNarrow && railCollapsed)">
-      <LibraryRail
-        v-model:search="searchQuery"
-        :open="railOpen"
-        :user="currentUser"
-        :items="visibleList"
-        :total-count="list.length"
-        :active-id="workspaceOpen ? sidebar.mediaId : null"
-        :active-tasks="activeTasks"
-        :deleting-id="deletingId"
-        :list-loading="listLoading"
-        :list-error="listError"
-        :uploading="upload.uploading"
-        :upload-percent="upload.progress.percent"
-        @new="goHome"
-        @select="selectItem"
-        @delete="deleteItem"
-        @login="openAuth()"
-        @logout="logout"
-        @reload="fetchList({ notify: true })"
-        @collapse="railCollapsed = true"
-        @close="railOpen = false"
-      />
-    </aside>
-    <div v-if="railOpen" class="rail-backdrop" @click="railOpen = false"></div>
-
-    <!-- 桌面端侧栏折叠时的左上角展开按钮（与 Claude.ai 一致） -->
-    <button
-      v-if="railCollapsed && !isNarrow && !workspaceOpen"
-      class="btn btn-quiet rail-expand-float"
-      type="button"
-      aria-label="展开侧边栏"
-      title="展开侧边栏"
-      @click="railCollapsed = false"
-    >
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
-    </button>
-
-    <header class="mobile-bar">
-      <button class="btn btn-quiet icon-btn" type="button" aria-label="打开视频库" @click="railOpen = true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h11"/></svg>
+  <div class="app" :class="{ editing: workspaceOpen }">
+    <header class="bar" :inert="showAuth">
+      <button class="brand" type="button" aria-label="FOliO 视频库" @click="goHome">
+        <BrandMark :size="26" /><span translate="no">FOliO</span>
       </button>
-      <a class="mobile-brand" href="./" @click.prevent="goHome">
-        <BrandMark :size="20" />
-        <span translate="no">FOliO</span>
-      </a>
-      <span v-if="systemStatus" class="mobile-status num" role="status">{{ systemStatus }}</span>
+      <span class="divider"></span>
+      <button class="library-link" type="button" :disabled="!workspaceOpen" aria-label="返回视频库" @click="goHome">
+        <svg class="library-icon" viewBox="0 0 24 24"><path d="M3 4v16m5-16v16m4-16 6 16"/></svg>
+        <svg class="back-icon" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+        <span>视频库</span>
+      </button>
+      <template v-if="workspaceOpen">
+        <svg class="chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+        <h1 :title="activeItem.filename">{{ title }}</h1>
+      </template>
+      <div class="actions">
+        <span v-if="systemStatus" class="status" role="status">{{ systemStatus }}</span>
+        <a v-if="!workspaceOpen && !DEMO_MODE" class="demo-link" href="?demo">
+          <svg viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z"/></svg>打开演示
+        </a>
+        <a v-if="!workspaceOpen && DEMO_MODE" class="demo-link" href="./">退出演示</a>
+        <button v-if="workspaceOpen && support !== null" type="button" class="support" title="查看核验与计划" @click="threadRef?.openDetails()">
+          <svg viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6zM8.5 12l2.5 2.5 4.5-5"/></svg>
+          证据支持率 {{ support }}%
+        </button>
+        <button v-if="workspaceOpen && canExport" type="button" class="btn btn-primary export" :aria-label="exportLabel" :title="exportLabel" @click="downloadResult">
+          <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          <span>{{ exportLabel }}</span>
+        </button>
+        <button v-if="!currentUser" class="btn btn-primary" type="button" @click="openAuth()">登录</button>
+        <details v-else ref="menu" class="menu" @keydown.esc="closeMenu(true)" @focusout="onMenuBlur">
+          <summary aria-label="更多操作" title="更多操作">
+            <span class="avatar">{{ currentUser.nickname?.slice(0, 1) || '我' }}</span>
+            <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="options" @click="closeMenu()">
+            <p>{{ currentUser.nickname }}{{ DEMO_MODE ? ' · 演示模式' : '' }}</p>
+            <template v-if="workspaceOpen">
+              <button v-if="sidebar.type === 'ai'" type="button"
+                :disabled="sidebar.followUpLoading || sidebar.rerunLoading" @click="transcribe">文字稿</button>
+              <button v-else type="button" @click="returnToAnalysis">返回分析</button>
+              <button v-if="!DEMO_MODE" type="button" @click="downloadAudio(activeItem)">下载音频</button>
+              <button v-if="canExport" type="button" @click="copyResult">复制全文</button>
+              <button type="button" @click="goHome">返回视频库</button>
+            </template>
+            <a v-if="DEMO_MODE" href="./">退出演示</a>
+            <button v-else type="button" @click="logout">退出登录</button>
+          </div>
+        </details>
+      </div>
     </header>
 
-    <main class="shell-main">
-      <UploadPanel v-if="!workspaceOpen" :upload="upload" :user="currentUser" @login="openAuth()" />
+    <main v-if="!workspaceOpen" class="library-screen" :inert="showAuth">
+      <UploadPanel :upload="upload" :user="currentUser" @login="openAuth" />
+      <LibraryRail
+        v-model:search="searchQuery"
+        :user="currentUser" :items="visibleList" :total-count="list.length"
+        :active-tasks="activeTasks" :deleting-id="deletingId"
+        :list-loading="listLoading" :list-error="listError"
+        @select="selectItem" @delete="deleteItem" @login="openAuth()"
+        @reload="fetchList({ notify: true })"
+      />
+    </main>
+    <main v-else :key="sidebar.mediaId" class="studio" :inert="showAuth">
+      <TimelinePlayer
+        ref="playerRef"
+        v-model:time="time" v-model:duration="duration"
+        :item="activeItem" :state="sidebar" :demo="DEMO_MODE" :clips="clips"
+        @notify="showMsg" @error="ws.handlePlaybackError()" @retry="ws.retryPlayback()"
+      />
       <AgentThread
-        v-else
-        ref="threadRef"
-        :ws="ws"
-        :item="activeItem"
-        :rail-collapsed="railCollapsed && !isNarrow"
-        :panel-open="panelOpen"
-        @expand-rail="railCollapsed = false"
-        @toggle-panel="panelOpen = !panelOpen"
-        @transcribe="activeItem && ws.transcribe(activeItem.id)"
-        @download-audio="activeItem && downloadAudio(activeItem)"
-        @copy="copyResult"
-        @export="downloadResult"
-        @back="activeItem && openWorkspace(activeItem)"
+        ref="threadRef" :ws="ws" :item="activeItem"
+        :clips="clips" :active-seconds="currentClip(clips, time)"
+        @copy="copyResult" @back="returnToAnalysis" @seek="handleSeek"
+      />
+      <PlaybackTimeline
+        :time="time" :duration="duration" :clips="clips"
+        :wave="sidebar.timeline?.waveform"
+        :chapters="DEMO_MODE ? demoLesson(sidebar.mediaId).chapters : undefined"
         @seek="handleSeek"
       />
     </main>
-
-    <aside
-      v-if="workspaceOpen"
-      class="shell-side"
-      :inert="!isNarrow && !panelOpen"
-      aria-label="原视频与证据溯源面板"
-    >
-      <AgentPanel
-        ref="panelRef"
-        :ws="ws"
-        :demo-mode="DEMO_MODE"
-        :notify="showMsg"
-        @close="panelOpen = false"
-      />
-    </aside>
 
     <AuthDialog :open="showAuth" :hint="authHint" @close="closeAuth" @authenticated="handleAuthenticated" />
 
@@ -112,13 +102,15 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { apiRequest, captureAuthSession, clearAuthToken, hasAuthToken, setAuthToken } from './api'
-import { DEMO_ITEM, DEMO_LIBRARY } from './demoData'
+import { DEMO_ITEM, DEMO_LIBRARY, demoLesson } from './demoData'
 import { createTaskStreams } from './taskEvents'
 import { useAnalysisWorkspace } from './useAnalysisWorkspace'
 import { useMediaUpload } from './useMediaUpload'
-import AgentPanel from './components/AgentPanel.vue'
+import TimelinePlayer from './components/TimelinePlayer.vue'
+import PlaybackTimeline from './components/PlaybackTimeline.vue'
+import { currentClip, timelineClips } from './timeline.js'
 import AgentThread from './components/AgentThread.vue'
 import AuthDialog from './components/AuthDialog.vue'
 import BrandMark from './components/BrandMark.vue'
@@ -127,7 +119,6 @@ import UploadPanel from './components/UploadPanel.vue'
 
 const DEMO_MODE = new URLSearchParams(window.location.search).has('demo')
 const MESSAGE_TIMEOUT_MS = 4000
-const NARROW_QUERY = window.matchMedia('(max-width: 1279px)')
 
 const message = ref('')
 const messageIsError = ref(false)
@@ -141,12 +132,12 @@ const activeTasks = ref([])
 const currentUser = ref(null)
 const showAuth = ref(false)
 const authHint = ref('')
-const railOpen = ref(false)
-const railCollapsed = ref(false)
-const panelOpen = ref(true)
-const isNarrow = ref(NARROW_QUERY.matches)
+const menu = ref(null)
+const playerRef = ref(null)
+const time = ref(0)
+const duration = ref(0)
+const openedItem = ref(null)
 const threadRef = ref(null)
-const panelRef = ref(null)
 let listRequestVersion = 0
 let messageTimer = null
 
@@ -227,7 +218,30 @@ const ws = reactive(workspace)
 const { sidebar } = workspace
 
 const workspaceOpen = computed(() => sidebar.value.visible)
-const activeItem = computed(() => list.value.find(item => item.id === sidebar.value.mediaId) || null)
+const activeItem = computed(() => list.value.find(item => item.id === sidebar.value.mediaId) || openedItem.value)
+const title = computed(() => activeItem.value?.filename?.replace(/\.[a-z0-9]{2,5}$/i, '') || '视频')
+const reportReady = computed(() => sidebar.value.type === 'ai' && sidebar.value.mode === 'result' && !sidebar.value.loading)
+const clips = computed(() => timelineClips(
+  sidebar.value.timeline?.evidence, reportReady.value ? sidebar.value.content : ''
+))
+const canExport = computed(() => (reportReady.value || sidebar.value.type === 'text') && Boolean(sidebar.value.content))
+const exportLabel = computed(() => sidebar.value.type === 'text' ? '导出文本' : '导出笔记')
+const support = computed(() => {
+  const ratio = sidebar.value.evaluation?.evidenceSupportRate
+  return reportReady.value && Number.isFinite(ratio) ? Math.round(ratio * 100) : null
+})
+
+const closeMenu = (focus = false) => {
+  if (!menu.value) return
+  menu.value.open = false
+  if (focus) menu.value.querySelector('summary').focus()
+}
+const onMenuBlur = event => {
+  if (event.relatedTarget && !menu.value?.contains(event.relatedTarget)) closeMenu()
+}
+const onOutsideClick = event => {
+  if (menu.value?.open && !menu.value.contains(event.target)) closeMenu()
+}
 
 const syncUrl = mediaId => {
   const url = new URL(window.location.href)
@@ -237,21 +251,23 @@ const syncUrl = mediaId => {
 }
 
 const openWorkspace = item => {
-  panelOpen.value = true
+  openedItem.value = item
+  duration.value = DEMO_MODE ? item.durationSeconds : 0
+  time.value = DEMO_MODE ? 128 : 0
   workspace.openAgent(item)
   syncUrl(item.id)
 }
 
-const handleSeek = async seconds => {
-  if (!panelOpen.value) {
-    panelOpen.value = true
-    await nextTick()
-  }
-  panelRef.value?.seek(seconds)
+const handleSeek = (seconds, autoplay = true) => playerRef.value?.seek(seconds, autoplay)
+
+const transcribe = () => {
+  workspace.closeSidebar()
+  ws.transcribe(activeItem.value.id)
 }
 
+const returnToAnalysis = () => workspace.returnToAnalysis(activeItem.value)
+
 const selectItem = item => {
-  railOpen.value = false
   if (item.status !== 'COMPLETED') {
     showMsg(item.status === 'FAILED'
       ? '这个视频处理失败了，可以删除后重新上传'
@@ -263,8 +279,8 @@ const selectItem = item => {
 }
 
 const goHome = () => {
-  railOpen.value = false
   if (workspaceOpen.value) workspace.closeSidebar()
+  openedItem.value = null
   syncUrl(null)
 }
 
@@ -425,6 +441,7 @@ const resetSessionState = () => {
   upload.reset()
   taskStreams.stopAll()
   workspace.resetWorkspace()
+  openedItem.value = null
   currentUser.value = null
   list.value = []
   searchQuery.value = ''
@@ -457,7 +474,6 @@ const systemStatus = computed(() => {
 const handleKeydown = event => {
   if (event.key !== 'Escape') return
   if (showAuth.value) closeAuth()
-  else if (railOpen.value) railOpen.value = false
 }
 
 const handleOnline = () => {
@@ -477,25 +493,19 @@ const handleBeforeUnload = event => {
   event.returnValue = ''
 }
 
-const handleNarrowChange = event => {
-  isNarrow.value = event.matches
-  if (!event.matches) railOpen.value = false
-}
-
-watch(railOpen, open => document.body.classList.toggle('overlay-open', open))
-
 onMounted(async () => {
   window.addEventListener('auth-expired', handleAuthExpired)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('online', handleOnline)
   window.addEventListener('offline', handleOffline)
   window.addEventListener('beforeunload', handleBeforeUnload)
-  NARROW_QUERY.addEventListener('change', handleNarrowChange)
+  document.addEventListener('pointerdown', onOutsideClick)
   if (DEMO_MODE) {
     currentUser.value = { id: 1, nickname: '林疏影' }
     list.value = [...DEMO_LIBRARY]
-    workspace.openAgent(DEMO_ITEM)
-    workspace.showDemoResult()
+    const requested = new URLSearchParams(window.location.search).get('v')
+    const target = list.value.find(item => String(item.id) === requested && item.status === 'COMPLETED')
+    openWorkspace(target || DEMO_ITEM)
     return
   }
   const savedUser = localStorage.getItem('user')
@@ -522,209 +532,119 @@ onUnmounted(() => {
   window.removeEventListener('online', handleOnline)
   window.removeEventListener('offline', handleOffline)
   window.removeEventListener('beforeunload', handleBeforeUnload)
-  NARROW_QUERY.removeEventListener('change', handleNarrowChange)
+  document.removeEventListener('pointerdown', onOutsideClick)
   clearTimeout(messageTimer)
-  document.body.classList.remove('overlay-open')
   taskStreams.stopAll()
 })
 </script>
 
 <style scoped>
-.shell {
+.editing { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.bar, .brand, .library-link, .actions, .demo-link, .support, summary { display: flex; align-items: center; }
+.bar {
+  height: 56px;
+  position: relative;
+  z-index: 5;
+  gap: 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  padding: 0 22px;
+  color: var(--ink-3);
+}
+.bar svg:not(.brand-mark), .toast svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.brand { gap: 6px; font: 700 24px/1.25 'Trebuchet MS', var(--font-sans); letter-spacing: -1px; color: var(--ink); }
+.divider { height: 21px; width: 1px; background: var(--line-strong); }
+.library-link, .demo-link, .support { gap: 6px; white-space: nowrap; height: 38px; }
+.library-link:disabled { opacity: 1; color: var(--brand); cursor: default; }
+.back-icon { display: none; }
+.bar h1 { font-size: 15px; color: var(--ink); font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
+.actions { margin-left: auto; flex: none; gap: 18px; }
+.support, .demo-link { color: var(--ink-3); font-size: 13px; text-decoration: none; }
+.support svg, .library-link:hover, .support:hover, .demo-link:hover { color: var(--brand); }
+.status { color: var(--ink-3); font-size: 13px; }
+.menu { position: relative; }
+summary { cursor: pointer; list-style: none; gap: 4px; height: 40px; }
+summary::-webkit-details-marker { display: none; }
+.avatar { display: grid; place-items: center; background: #42454a; width: 31px; height: 31px; border-radius: 50%; font-size: 13px; color: white; }
+.options {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  padding: 6px;
+  width: 180px;
+  background: var(--surface-elevated);
+  color: var(--ink-2);
+  box-shadow: 0 12px 24px #0006;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+}
+.options p { padding: 7px 10px 10px; color: var(--ink-3); border-bottom: 1px solid var(--line-strong); overflow-wrap: anywhere; }
+.options button, .options a { padding: 9px 10px; display: block; color: inherit; text-decoration: none; width: 100%; border-radius: 5px; text-align: left; }
+.options button:hover, .options a:hover { background: var(--line); }
+.library-screen { display: grid; gap: 36px; margin: 0 auto; width: min(1140px, 93%); padding: 34px 0 48px; }
+.studio {
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr) 396px;
-  grid-template-areas: "rail main side";
-  min-height: 100dvh;
-}
-.shell.is-home {
-  grid-template-columns: 264px minmax(0, 1fr);
-  grid-template-areas: "rail main";
-}
-.shell.rail-collapsed {
-  grid-template-columns: 0 minmax(0, 1fr) 396px;
-}
-.shell.is-home.rail-collapsed {
-  grid-template-columns: 0 minmax(0, 1fr);
-}
-.shell.side-collapsed {
-  grid-template-columns: 264px minmax(0, 1fr) 0;
-}
-.shell.rail-collapsed.side-collapsed {
-  grid-template-columns: 0 minmax(0, 1fr) 0;
-}
-
-.shell-rail {
-  grid-area: rail;
-  position: sticky;
-  top: 0;
-  height: 100dvh;
-  overflow: hidden;
-  background: var(--rail-bg);
-  border-right: 1px solid var(--line);
-}
-.shell.rail-collapsed .shell-rail {
-  border-right: 0;
-}
-
-.shell-main {
-  grid-area: main;
+  grid-template-columns: minmax(0,1fr) clamp(350px, 36vw, 510px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas: "player inspector" "timeline timeline";
+  min-height: 0;
   min-width: 0;
 }
-
-.shell-side {
-  grid-area: side;
-  position: sticky;
-  top: 0;
-  height: 100dvh;
-  overflow-y: auto;
-  overflow-x: hidden;
-  background: var(--surface);
-  border-left: 1px solid var(--line);
-}
-.shell.side-collapsed .shell-side {
-  border-left: 0;
-}
-
-.rail-expand-float {
-  position: fixed;
-  top: 14px;
-  left: 14px;
-  z-index: 20;
-  width: 36px;
-  min-height: 36px;
-  padding: 0;
-  border-radius: 10px;
-}
-
-.mobile-bar { display: none; }
-.rail-backdrop { display: none; }
-
+.inspector { grid-area: inspector; }
 .toast {
   position: fixed;
+  z-index: 20;
+  bottom: 22px;
   left: 50%;
-  bottom: 24px;
-  z-index: 60;
+  transform: translateX(-50%);
+  max-width: calc(100% - 28px);
+  width: max-content;
+  padding: 11px 16px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-elevated);
+  color: var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 6px 22px #0005;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
-  gap: 10px;
-  max-width: min(540px, calc(100vw - 32px));
-  padding: 10px 14px 10px 16px;
-  border-radius: var(--radius-m);
-  background: var(--charcoal);
-  color: var(--surface);
-  font-size: 13.5px;
-  line-height: 1.5;
-  box-shadow: var(--shadow-pop);
-  transform: translateX(-50%);
+  gap: 12px;
 }
-.toast.error { background: var(--danger); }
-.toast-close {
-  width: 26px;
-  height: 26px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: rgb(255 255 255 / 16%);
-  color: var(--surface);
+.toast.error { color: var(--danger); }
+.toast-close { display: grid; place-items: center; width: 28px; height: 28px; }
+.toast-enter-active, .toast-leave-active { transition: opacity .16s; }
+.toast-enter-from, .toast-leave-to { opacity: 0; }
+@media (max-width: 1000px) {
+  .support, .editing .status { display: none; }
+  .actions, .bar { gap: 12px; }
 }
-.toast-enter-active { transition: transform 200ms var(--ease-out), opacity 200ms var(--ease-out); }
-.toast-leave-active { transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out); }
-.toast-enter-from, .toast-leave-to { opacity: 0; transform: translate(-50%, 8px); }
-
-/* 1280px 以下：视频库收进抽屉，对话与 Artifacts 侧板并排 */
-@media (max-width: 1279px) {
-  .shell,
-  .shell.rail-collapsed,
-  .shell.side-collapsed,
-  .shell.rail-collapsed.side-collapsed {
-    grid-template-columns: minmax(0, 1fr) 348px;
-    grid-template-rows: auto 1fr;
-    grid-template-areas: "bar bar" "main side";
-  }
-  .shell.is-home,
-  .shell.is-home.rail-collapsed {
+@media (max-width: 780px) {
+  .bar { padding: 0 14px; height: 52px; }
+  .editing .brand, .editing .divider, .editing .library-link span, .editing .library-icon, .editing .chevron,
+  .editing .export span, summary svg { display: none; }
+  .editing .back-icon { display: block; }
+  .editing .library-link { width: 27px; flex: none; }
+  .export { padding: 0; min-width: 36px; }
+  .library-screen { gap: 26px; padding-top: 23px; width: calc(100% - 32px); }
+  .studio {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
-    grid-template-areas: "bar" "main";
-  }
-  .shell-side {
-    top: 54px;
-    height: calc(100dvh - 54px);
-    border-left: 1px solid var(--line);
-  }
-  .shell-rail {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 40;
-    width: min(300px, 86vw);
-    height: 100dvh;
-    background: var(--rail-bg);
-    box-shadow: var(--shadow-pop);
-    transform: translateX(-104%);
-    transition: transform 240ms var(--ease-drawer);
-    overscroll-behavior: contain;
-  }
-  .shell.rail-open .shell-rail { transform: translateX(0); }
-  .rail-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 30;
-    background: rgb(20 20 19 / 28%);
-  }
-  .mobile-bar {
-    grid-area: bar;
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 54px;
-    padding: 0 14px;
-    background: rgb(245 244 237 / 92%);
-    border-bottom: 1px solid var(--line);
-    backdrop-filter: blur(10px);
-  }
-  .mobile-bar .icon-btn { width: 40px; min-height: 40px; padding: 0; }
-  .mobile-brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--ink);
-    font-family: var(--font-serif);
-    font-size: 18px;
-    font-weight: 500;
-    text-decoration: none;
-  }
-  .mobile-status { margin-left: auto; color: var(--ink-3); font-size: 12px; }
-}
-
-/* 860px 以下：单列，原视频置顶，对话居中，其余面板排在下方 */
-@media (max-width: 860px) {
-  .shell,
-  .shell.is-home,
-  .shell.rail-collapsed,
-  .shell.side-collapsed {
-    display: flex;
-    flex-direction: column;
-  }
-  .mobile-bar { order: 0; }
-  .shell-side {
-    display: contents;
-    border-left: 0;
-  }
-  .shell-main,
-  .shell.is-home .shell-main {
-    order: 2;
+    grid-template-rows: auto auto minmax(220px, 1fr);
+    grid-template-areas: "player" "timeline" "inspector";
   }
 }
-</style>
-
-<style>
-@media (max-width: 1279px) {
-  body.overlay-open { overflow: hidden; }
+@media (max-width: 530px) {
+  .library-link:disabled, .divider, .status { display: none; }
+  .brand { font-size: 22px; }
+  .actions, .bar { gap: 9px; }
+  .demo-link { font-size: 13px; }
 }
 </style>

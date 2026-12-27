@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/folio-logo.svg" width="80" height="80" alt="" />
+
 <h1>FOliO</h1>
 
 <p><strong>把长视频转化为可检索、可核验、可回放至原画面的结构化知识工作台</strong></p>
@@ -11,7 +13,7 @@
   <img src="https://img.shields.io/badge/RocketMQ-5.3.4-D77310?style=flat-square" alt="RocketMQ 5.3.4" />
   <img src="https://img.shields.io/badge/Qdrant-Vector-DC244C?style=flat-square" alt="Qdrant" />
   <img src="https://img.shields.io/badge/Spring%20AI-MCP-2D63B8?style=flat-square" alt="Spring AI MCP" />
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-C96442?style=flat-square" alt="MIT License" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-32382A?style=flat-square" alt="MIT License" /></a>
 </p>
 
 </div>
@@ -22,24 +24,29 @@
 
 ## 界面预览
 
-### 首页与视频导入
+### 剪辑时间线工作台
 
-![FOliO 首页](docs/images/folio-home.png)
+![FOliO 工作台，左侧是原片，右侧为引用片段、学习笔记和追问，下方为可缩放的时间线](docs/images/folio-workspace.png)
 
-### 三栏对话与原片溯源工作台
+点击引用、笔记时间戳或检索结果，播放器会跳到对应画面。桌面端可以放大时间线、拖动播放头，也可以用上一处和下一处引用逐个核对。手机端把进度轨放在播放器下方，方便单手定位。
 
-![FOliO 三栏工作台](docs/images/folio-workspace.png)
+> 启动前端后，访问 [内置演示](http://localhost:5173/?demo) 即可试用，无需启动后端。演示使用静态课件、示例章节和模拟波形。实际视频按报告中的引用时间划分片段，新解析的音频可显示真实波形，缺少波形时仍可拖动进度轨。
+
+### 视频库与导入
+
+![FOliO 视频库，支持拖入文件、链接导入和搜索最近视频](docs/images/folio-home.png)
 
 <details>
-<summary>查看移动端响应式视图</summary>
+<summary>查看移动端和 Chrome 侧边栏</summary>
 
 <p align="center">
-  <img src="docs/images/folio-mobile.png" alt="FOliO 移动端视图" width="360" />
+  <img src="docs/images/folio-mobile.png" alt="FOliO 移动端演示工作台" width="340" />
+  <img src="docs/images/folio-extension.png" alt="FOliO Chrome 扩展的提交界面，使用模拟的当前标签页和登录信息" width="340" />
 </p>
 
-</details>
+Chrome 侧边栏截图使用模拟的标签页和登录信息。安装步骤见 [扩展说明](extension/README.md)。
 
-> 无需启动后端，也可以在前端运行后直接访问 `http://localhost:5173/?demo` 预览内置演示数据。
+</details>
 
 ---
 
@@ -53,7 +60,7 @@
 ### 2. 声画双路时序多模态 `VideoContext`
 - **双分支并行解析**：FFmpeg 切分音频并调用 ASR 转写，同时按场景变化检测 + 30 秒保底抽帧配合感知哈希去重与 Tesseract 中英文 OCR。
 - **单路容错**：语音与画面分支独立运行，任意一路失败仍保留另一路证据继续分析。
-- **统一时间轴证据**：语音区间、画面文字与证据帧按分钟时间轴合并，为下游检索与核验提供统一语义结构。
+- **统一时间轴证据**：按每句语音的起止时间对齐画面文字和关键帧。落在语音区间之外的画面单独成段，保留原片时间。
 
 ### 3. 受控且可核验的 `AgentLoop`
 - **自动意图路由**：支持自动路由（`AUTO`）及四种结构化模式——**通用（`GENERAL`）**、**学习（`LEARNING`）**、**审查（`REVIEW`）**、**创作（`CREATION`）**。
@@ -61,7 +68,7 @@
 - **预算护栏**：通过最大轮次、最大耗时、Token 与估算费用上限控制长视频推理成本。
 
 ### 4. 混合检索、流式追问与多端接入
-- **Qdrant 语义 + 关键词混合检索**：每 5 分钟片段生成摘要、关键词与 Embedding；Qdrant 不可用时优雅降级到本地关键词匹配。
+- **Qdrant 语义 + 关键词混合检索**：每 5 分钟片段生成摘要、关键词与 Embedding；Qdrant 不可用时回退到本地向量与关键词匹配。
 - **SSE 实时进度与流式追问**：任务阶段通过 SSE 推送；分析完成后支持基于视频证据的流式追问（`/analysis/follow-up/stream`），并实时返回引用条数与证据支持率。
 - **Chrome 侧边栏扩展**：在 B 站、YouTube 和抖音视频页抓取链接并提交分析，B 站和 YouTube 完整视频页支持点击时间戳跳转（详见 [extension/README.md](extension/README.md)）。
 - **Spring AI MCP Server**：内置 Streamable HTTP MCP 服务端（`/mcp`），可将视频库直接接入 Cursor、Claude Desktop 等外部 Agent 客户端。
@@ -70,49 +77,17 @@
 
 ## 系统流程
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor User as 用户
-    participant Web as Vue 3 工作台
-    participant API as Spring Boot API
-    participant MQ as RocketMQ
-    participant Worker as VideoAnalysisConsumer
-    participant Context as VideoContext
-    participant Search as Qdrant 混合检索
-    participant Agent as AgentLoop
-    participant State as MySQL + Redis + MinIO
+[![FOliO 系统流程，分为视频导入与任务调度、声画并行解析、证据检索与核验、按时间戳回看与追问四个阶段](docs/images/folio-flow.svg)](docs/images/folio-flow.svg)
 
-    User->>Web: 上传视频 / 粘贴链接并提交目标
-    Web->>API: 分片上传与合并 / 链接导入
-    API-->>Web: 视频入库后返回 MediaSummary
-    Web->>API: 提交视频 ID 和分析目标
-    API->>MQ: 投递视频分析任务
-    API-->>Web: 返回 202 Accepted
-    MQ->>Worker: 异步消费 + Redisson 分布式锁
-    Worker->>State: 读取幂等结果与 Checkpoint
+<details>
+<summary>查看任务复用、检索和核验的分支逻辑</summary>
 
-    alt 命中可恢复 Checkpoint
-        State-->>Worker: 复用已解析的 VideoContext / 分块
-    else 首次解析
-        par 语音分支
-            Worker->>Context: FFmpeg 切音 + ASR 转写
-        and 画面分支
-            Worker->>Context: 关键帧抽取 + 感知哈希去重 + OCR
-        end
-        Context->>State: 持久化时序多模态上下文
-    end
+1. **导入与调度**　Vue 工作台取得视频 ID 后，提交分析目标和模式。如果已有同一视频、目标和模式的结果，API 返回 `200`，工作台直接读取报告。新任务经 RocketMQ 入队后返回 `202`，消费者通过 Redisson 加锁防重。
+2. **声画解析**　优先复用已保存的 `VideoContext`。首次解析时，语音转写和关键帧识别并行执行，按原片时间对齐。系统从已有的音频分片提取最多 2,048 个波形采样点。任一路失败时，另一路仍可提供证据。
+3. **取证与核验**　主分析对时间跨度不超过 5 分钟的上下文直接选取片段。更长的内容先复用或建立分块，再用向量与关键词召回候选块，对原始片段重排。Critic 发现证据缺口时定向补查，格式问题则交给 Executor 改写。重试受轮次和预算限制。
+4. **回看与追问**　工作台通过 SSE 接收进度和结果。`GET /analysis/timeline` 按视频、目标和模式返回引用与波形。点击报告中的 `[mm:ss]` 跳回原片。流式追问单独检索证据，逐步返回回答，最后附上引用和证据支持率。
 
-    Worker->>Search: 摘要、关键词与 Embedding 混合召回
-    Search-->>Agent: 返回 TopK 原始证据片段
-    loop Critic 未通过且未达轮次/预算上限
-        Agent->>Agent: Planner -> Executor -> Critic
-        Agent->>Search: 按 Critic 反馈定向补证
-    end
-    Agent->>State: 保存结构化结论与 Checkpoint
-    Worker-->>Web: SSE 推送阶段进度与最终结果
-    Web-->>User: 展示带 [mm:ss] 证据的报告并支持流式追问
-```
+</details>
 
 ---
 
@@ -120,7 +95,7 @@ sequenceDiagram
 
 | 层次 | 核心技术 | 职责 |
 | :--- | :--- | :--- |
-| Web 前端 | Vue 3、Vite（rolldown-vite）、SSE、Marked | 视频分片上传、对话工作台、实时进度、证据定位与流式追问 |
+| Web 前端 | Vue 3、Vite（rolldown-vite）、SSE、Marked | 视频导入、时间线回放、引用定位、笔记与流式追问 |
 | 浏览器扩展 | Chrome Extension Manifest V3（Side Panel） | B 站、YouTube 和抖音当前页一键提交分析 |
 | 后端服务 | Java 21、Spring Boot 3.5.9、Undertow、MyBatis-Plus、Flyway | 鉴权、媒体管理、任务编排、SSE 推送与 REST API |
 | 消息与缓存 | RocketMQ 5.3.4、Redis 7.4、Redisson | 异步任务削峰、热缓存、分布式锁与速率限制 |

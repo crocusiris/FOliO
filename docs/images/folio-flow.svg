@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 976" width="1120" height="976" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">FOliO · 从视频到可回放的笔记</title>
+  <desc id="desc">导入视频后提交分析目标。新任务通过 RocketMQ 异步处理。语音与关键帧并行解析并按时间对齐。检索原始证据后规划、撰写和核验，证据不足时定向补查。用户点击笔记时间戳回看片段，或带着问题继续检索。</desc>
+  <defs>
+    <style>
+      text {font: 500 19px "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;fill:#263858}
+      .title {font-size:34px;font-weight:700;fill:#102243}
+      .label {font-size:23px;font-weight:700;fill:#12264b}
+      .small {font-size:17px;fill:#465778}
+      .number {font:bold 23px "SFMono-Regular",Consolas,monospace;fill:white}
+      .step {font-size:22px;font-weight:700;fill:white}
+      .tech {font-weight:600;font-size:18px}
+      .time {font:600 17px Consolas,monospace}
+      .edge {stroke-width:3;fill:none;stroke-linejoin:round;stroke-linecap:round}
+      .bl {fill:#244dce}
+      .teal {fill:#00695f}
+      .vi {fill:#6733b2}
+      .gold {fill:#91460a}
+      .w {fill:white}
+    </style>
+    <g id="arrow" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="3.5">
+      <path d="M0 0h34m-11-11L34 0 23 11"/>
+    </g>
+    <g id="down" fill="none" stroke="white" stroke-linejoin="round" stroke-linecap="round" stroke-width="3">
+      <path d="m-9 0 9 9 9-9"/>
+    </g>
+    <g id="mountain">
+      <rect width="54" height="36" rx="5" fill="#b0e8dd"/>
+      <circle cx="39" cy="10" r="5" fill="#fff"/>
+      <path d="M0 28 15 12 31 27 38 21 54 32q0 4-5 4H5q-5 0-5-5Z" fill="#159589"/>
+    </g>
+  </defs>
+
+  <rect width="1120" height="976" rx="27" fill="#f7f9fe"/>
+  <g transform="translate(32 28)">
+    <rect x="-4" y="-1" width="47" height="47" rx="9" fill="#191B1E"/>
+    <g transform="translate(0 3) scale(.61)">
+      <path fill="#CEFA69" fill-rule="evenodd" d="M7 2h52L48 16H35v7h15v14H27v25h-4L7 46Z M18 17.6c0-.9 1-1.5 1.8-1l12 7.2c.8.5.8 1.5 0 2l-12 7.3c-.8.5-1.8-.1-1.8-1Z"/>
+      <path d="M7 46h16v16Z" fill="#79B7BE"/>
+    </g>
+    <text x="56" y="34" class="title">从视频到可回放的笔记</text>
+    <text x="1054" y="28" text-anchor="end" class="tech bl">FOliO　/　系统流程</text>
+  </g>
+
+  <!-- Import and submit -->
+  <rect x="24" y="100" width="1072" height="180" rx="22" fill="#e4edff"/>
+  <path fill="#2754d9" d="M46 100h119v180H46q-22 0-22-22V122q0-22 22-22Z"/>
+  <text x="52" y="143" class="number">01</text>
+  <text x="52" y="190" class="step">导入</text>
+  <text x="52" y="221" class="step">与调度</text>
+  <use href="#down" x="94" y="249"/>
+  <g transform="translate(195 127)">
+    <g class="edge" stroke="#2754d9"><path d="M0 8V1h16l5 5h13v8H0Zm0 6v13h34V14"/></g>
+    <text x="47" y="23" class="label">视频入库</text>
+    <text y="66">分片上传或粘贴链接</text>
+    <text y="99" class="small">MinIO 存原片，MySQL 记 ID</text>
+  </g>
+  <use href="#arrow" x="445" y="190" color="#3f68d7"/>
+  <g transform="translate(510 127)">
+    <text y="23" class="label">提交分析目标与模式</text>
+    <text y="66" class="tech bl">Spring Boot API</text>
+    <rect x="-3" y="83" width="242" height="36" rx="10" fill="#fff"/>
+    <text x="11" y="107" class="small bl">已有结果 · 200 直接复用</text>
+  </g>
+  <use href="#arrow" x="748" y="190" color="#3f68d7"/>
+  <g transform="translate(813 127)">
+    <text y="23" class="label">异步处理</text>
+    <text y="66" class="tech bl">RocketMQ 入队 · 202</text>
+    <text y="103" class="small">消费时加锁，检查可复用进度</text>
+  </g>
+
+  <!-- New context: speech and visual evidence in parallel -->
+  <rect x="24" y="293" width="1072" height="235" rx="22" fill="#dcf6ef"/>
+  <path fill="#087e76" d="M46 293h119v235H46q-22 0-22-22V315q0-22 22-22Z"/>
+  <text x="52" y="338" class="number">02</text>
+  <text x="48" y="403" class="step">声画</text>
+  <text x="48" y="434" class="step">并行解析</text>
+  <use href="#down" x="94" y="497"/>
+  <g transform="translate(193 320)">
+    <rect width="362" height="77" rx="15" fill="#fff"/>
+    <path d="M21 34v10m7-19v27m7-35v42m7-31v20m7-27v36m7-27v18m7-13v8" stroke="#069b89" stroke-width="4" stroke-linecap="round"/>
+    <text x="87" y="33" class="label">语音转写</text>
+    <text x="87" y="60" class="small">FFmpeg 切音 → ASR</text>
+    <rect y="100" width="362" height="77" rx="15" fill="#fff"/>
+    <use href="#mountain" x="15" y="120"/>
+    <text x="87" y="133" class="label">画面识别</text>
+    <text x="87" y="160" class="small">关键帧抽取 → 去重 → OCR</text>
+    <path d="M362 39h12q17 0 17 17v66q0 17-17 17h-12m29-50h29m-10-10 10 10-10 10" stroke="#0b9284" class="edge"/>
+  </g>
+  <g transform="translate(643 320)">
+    <text y="26" class="label">按原片时间对齐</text>
+    <text x="249" y="26" class="tech teal">VideoContext</text>
+    <rect y="47" width="420" height="86" rx="12" fill="#fff"/>
+    <g transform="translate(16 61)">
+      <path d="M0 23H388" stroke="#8dcfbe" stroke-width="2"/>
+      <path d="M0 6h50m13 0h121m18 0h46m12 0h124" stroke="#139e89" stroke-width="9" stroke-linecap="round"/>
+      <path d="M71 16v16m92-16v16m173-16v16" stroke="#096c62" stroke-width="3"/>
+      <g text-anchor="middle"><text x="71" y="55" class="time teal">02:05</text><text x="163" y="55" class="time teal">02:08</text><text x="336" y="55" class="time teal">08:42</text></g>
+    </g>
+    <text y="170" class="small">单路失败时保留另一路，已存的解析结果可复用</text>
+  </g>
+
+  <!-- Critic requests more evidence or a rewrite -->
+  <rect x="24" y="541" width="1072" height="209" rx="22" fill="#eee8ff"/>
+  <path fill="#6941b0" d="M46 541h119v209H46q-22 0-22-22V563q0-22 22-22Z"/>
+  <text x="52" y="585" class="number">03</text>
+  <text x="52" y="637" class="step">取证</text>
+  <text x="52" y="668" class="step">与核验</text>
+  <use href="#down" x="94" y="719"/>
+  <g transform="translate(195 566)">
+    <text y="24" class="label">筛选原始片段</text>
+    <text y="61" class="small">长视频按 5 分钟分块</text>
+    <text y="92" class="tech vi">Qdrant 向量 + 关键词</text>
+    <text y="131" class="small">短视频直接取上下文</text>
+    <use href="#arrow" x="214" y="60" color="#7956bd"/>
+  </g>
+  <g text-anchor="middle" transform="translate(470 568)">
+    <rect width="163" height="91" rx="15" fill="#fff"/>
+    <text x="81" y="37" class="label">规划</text><text x="81" y="69" class="tech vi">Planner</text>
+    <use href="#arrow" x="174" y="46" color="#7956bd"/>
+    <rect x="216" width="163" height="91" rx="15" fill="#fff"/>
+    <text x="297" y="37" class="label">撰写</text><text x="297" y="69" class="tech vi">Executor</text>
+    <use href="#arrow" x="390" y="46" color="#7956bd"/>
+    <rect x="432" width="163" height="91" rx="15" fill="#7048b9"/>
+    <text x="513" y="37" class="label w">核验</text><text x="513" y="69" class="tech w">Critic</text>
+    <path d="M513 92v38q0 17-17 17h-564q-14 0-14-13v-20m-8 8 8-9 8 9" class="edge" stroke="#8865c7"/>
+    <rect x="-43" y="130" width="442" height="34" rx="12" fill="#eee8ff"/>
+    <text x="178" y="153" class="small vi">缺证时定向补查并改写，受轮次与预算限制</text>
+  </g>
+
+  <!-- User-facing output -->
+  <rect x="24" y="763" width="1072" height="189" rx="22" fill="#fff0d7"/>
+  <path fill="#a3500d" d="M46 763h119v189H46q-22 0-22-22V785q0-22 22-22Z"/>
+  <text x="52" y="808" class="number">04</text>
+  <text x="52" y="862" class="step">回看</text>
+  <text x="52" y="893" class="step">与追问</text>
+  <g transform="translate(195 794)">
+    <text y="23" class="label">保存分析报告</text>
+    <text y="64" class="tech gold">SSE 推送进度与结果</text>
+    <text y="104" class="small">结构化笔记、引用与自测题</text>
+    <use href="#arrow" x="248" y="62" color="#ba691f"/>
+  </g>
+  <g transform="translate(510 794)">
+    <text y="23" class="label">点击时间戳</text>
+    <rect y="44" width="116" height="40" rx="10" fill="#fff"/>
+    <path d="m15 54 16 10-16 10Z" fill="#a3500d"/>
+    <text x="43" y="70" class="time gold">02:08</text>
+    <text y="121" class="small">定位到原片对应画面</text>
+  </g>
+  <path d="M753 797v121" stroke="#ebcb97" stroke-width="2"/>
+  <g transform="translate(810 794)">
+    <text y="23" class="label">继续追问</text>
+    <text y="64" class="tech gold">检索证据 → 流式回答</text>
+    <text y="104" class="small">返回引用列表与证据支持率</text>
+  </g>
+</svg>

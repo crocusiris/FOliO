@@ -108,3 +108,25 @@ export function withTimestamp(rawUrl, seconds) {
   url.searchParams.set('t', needsUnit ? `${offset}s` : String(offset))
   return url.href
 }
+
+// 标题只能来自匹配的标签页。粘贴其他地址后，退回到站点与来源类型。
+export function sourcePreview(rawUrl, tab) {
+  const url = normalizeHttpUrl(rawUrl)
+  if (!url) return { source: 'B 站 · YouTube · 抖音', title: '导入视频' }
+
+  const { hostname, searchParams } = new URL(url)
+  const current = tab && (url === tab.url || isSameVideo(url, tab.url))
+  const title = current && tab.title?.trim()
+  let source = hostname
+  if (BILI_HOST.test(hostname)) {
+    source = 'B 站'
+    const part = searchParams.get('p')
+    if (part && /^[1-9]\d{0,8}$/.test(part)) source += ' · P' + part
+  } else if (YOUTUBE_HOST.test(hostname) || hostname === 'youtu.be') {
+    source = 'YouTube'
+  } else if (/^(?:www\.|v\.)?douyin\.com$/.test(hostname)) {
+    source = '抖音'
+  }
+
+  return { source, title: title || (current ? '当前标签页的视频' : '从链接导入视频') }
+}

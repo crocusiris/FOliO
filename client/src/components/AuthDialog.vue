@@ -7,18 +7,20 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth-title"
+        :aria-describedby="hint ? 'auth-hint' : undefined"
+        @keydown.esc.stop="close"
         @keydown="trapFocus"
       >
         <div class="dialog-head">
           <div class="dialog-brand">
-            <BrandMark :size="22" />
+            <BrandMark :size="26" />
             <h2 id="auth-title">{{ mode === 'login' ? '登录 FOliO' : '创建 FOliO 账号' }}</h2>
           </div>
           <button class="btn btn-quiet close" type="button" aria-label="关闭登录窗口" @click="close">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
           </button>
         </div>
-        <p v-if="hint" class="dialog-hint">{{ hint }}</p>
+        <p v-if="hint" id="auth-hint" class="dialog-hint">{{ hint }}</p>
 
         <form class="dialog-body" @submit.prevent="submit">
           <label class="group">
@@ -28,6 +30,7 @@
               v-model="form.username"
               class="field"
               type="text"
+              autocapitalize="none"
               autocomplete="username"
               spellcheck="false"
               placeholder="3–32 位字母、数字或下划线"
@@ -70,7 +73,7 @@
           </button>
           <p class="toggle">
             {{ mode === 'login' ? '还没有账号？' : '已经有账号？' }}
-            <button type="button" :disabled="loading" @click="switchMode()">{{ mode === 'login' ? '注册一个' : '去登录' }}</button>
+            <button type="button" :disabled="loading" @click="switchMode()">{{ mode === 'login' ? '创建账号' : '去登录' }}</button>
           </p>
         </form>
       </div>
@@ -115,7 +118,7 @@ watch(() => props.open, async open => {
   loading.value = false
   if (focusBefore?.isConnected && typeof focusBefore.focus === 'function') focusBefore.focus()
   focusBefore = null
-})
+}, { immediate: true })
 
 const close = () => emit('close')
 
@@ -128,7 +131,7 @@ const switchMode = ({ keepMessage = false } = {}) => {
 const submit = async () => {
   if (loading.value) return
   if (!form.value.username || !form.value.password) {
-    message.value = '请输入完整的账号和密码'
+    message.value = '请输入用户名和密码'
     isError.value = true
     return
   }
@@ -160,7 +163,7 @@ const submit = async () => {
     if (currentMode === 'login') {
       emit('authenticated', data)
     } else {
-      message.value = '注册成功，账号密码已保留，直接点「登录」即可'
+      message.value = '注册成功。点击「登录」进入视频库。'
       isError.value = false
       switchMode({ keepMessage: true })
     }
@@ -195,85 +198,80 @@ const trapFocus = event => {
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: 100;
   display: grid;
   place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   padding: 16px;
-  background: rgb(20 20 19 / 34%);
-  backdrop-filter: blur(4px);
+  background: rgb(3 5 7 / 74%);
+  backdrop-filter: blur(5px);
 }
 .dialog {
-  width: min(410px, 100%);
-  padding: 24px 26px 22px;
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-pop);
+  width: min(414px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
   overscroll-behavior: contain;
+  padding: 25px 28px 23px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 24px 75px rgb(0 0 0 / 46%);
 }
-.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.dialog-brand { display: flex; align-items: center; gap: 10px; }
-.dialog-head h2 {
-  font-family: var(--font-serif);
-  font-size: 21px;
-  font-weight: 500;
-  color: var(--ink);
-}
-.close { width: 32px; min-height: 32px; padding: 0; border-radius: 8px; }
-.dialog-hint { margin-top: 8px; color: var(--ink-3); font-size: 13px; line-height: 1.6; }
-.dialog-body { display: grid; gap: 14px; margin-top: 20px; }
-.group { display: grid; gap: 6px; }
-.group > span,
-.group > label { font-size: 13px; font-weight: 500; color: var(--ink-2); }
-.group small { margin-left: 6px; color: var(--ink-4); font-weight: 400; }
-.group .field { min-height: 42px; }
-
+.dialog p { margin: 0; }
+.dialog-head, .dialog-brand { display: flex; align-items: center; gap: 10px; }
+.dialog-head { justify-content: space-between; }
+.dialog-head h2 { margin: 0; font-size: 21px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+.close { width: 34px; min-height: 34px; padding: 0; color: var(--ink-3); }
+.dialog .dialog-hint { margin-top: 10px; color: var(--ink-3); font-size: 14px; line-height: 1.6; }
+.dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 24px; }
+.group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.group > span, .group > label { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.group small { margin-left: 7px; color: var(--ink-4); font-weight: 400; }
+.group .field { width: 100%; min-width: 0; min-height: 44px; background: var(--bg); border-radius: 7px; }
 .password-field { position: relative; display: block; }
-.password-field .field { width: 100%; padding-right: 42px; }
+.password-field .field { padding-right: 46px; }
 .password-toggle {
   position: absolute;
   top: 50%;
-  right: 6px;
-  width: 32px;
-  height: 32px;
+  right: 3px;
+  width: 38px;
+  height: 38px;
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: 5px;
   background: transparent;
   color: var(--ink-3);
   transform: translateY(-50%);
 }
-@media (hover: hover) and (pointer: fine) {
-  .password-toggle:hover { background: var(--sand); color: var(--ink); }
-}
-
 .msg {
   padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--ok-soft);
+  border-radius: 6px;
+  background: var(--brand-soft);
   color: var(--ok);
   font-size: 13px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
-.msg.error { background: var(--danger-soft); color: var(--danger); }
-
-.submit { min-height: 42px; font-size: 14px; margin-top: 2px; }
-.toggle { color: var(--ink-3); font-size: 13px; text-align: center; }
-.toggle button {
-  border: 0;
-  background: none;
-  color: var(--brand);
-  font-weight: 500;
-  padding: 0 2px;
-}
+.msg.error { background: var(--surface-elevated); color: var(--danger); }
+.submit { min-height: 44px; font-size: 15px; margin-top: 4px; }
+.toggle { color: var(--ink-3); font-size: 14px; text-align: center; }
+.toggle button { border: 0; background: none; color: var(--brand); font-weight: 500; padding: 4px 2px; }
 @media (hover: hover) and (pointer: fine) {
+  .password-toggle:hover { background: var(--surface-elevated); color: var(--ink); }
   .toggle button:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
-
-.dialog-enter-active { transition: opacity 200ms var(--ease-out); }
-.dialog-leave-active { transition: opacity 140ms var(--ease-out); }
-.dialog-enter-active .dialog { transition: transform 200ms var(--ease-out), opacity 200ms var(--ease-out); }
-.dialog-leave-active .dialog { transition: transform 140ms var(--ease-out), opacity 140ms var(--ease-out); }
-.dialog-enter-from, .dialog-leave-to { opacity: 0; }
-.dialog-enter-from .dialog, .dialog-leave-to .dialog { opacity: 0; transform: translateY(6px) scale(0.96); }
+@media (max-width: 480px) {
+  .dialog { padding: 18px; }
+  .dialog-head h2 { font-size: 19px; }
+  .group .field { font-size: 16px; }
+  .close { min-height: 40px; width: 40px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dialog-enter-active, .dialog-leave-active { transition: opacity 150ms ease-out; }
+  .dialog-enter-active .dialog, .dialog-leave-active .dialog { transition: transform 150ms ease-out; }
+  .dialog-enter-from, .dialog-leave-to { opacity: 0; }
+  .dialog-enter-from .dialog, .dialog-leave-to .dialog { transform: translateY(6px); }
+}
 </style>

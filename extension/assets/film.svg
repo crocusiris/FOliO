@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 366 196" fill="none">
+  <defs>
+    <pattern id="grid" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".85" fill="#becfaa" opacity=".22"/>
+    </pattern>
+    <pattern id="perforations" width="11" height="12" patternUnits="userSpaceOnUse">
+      <rect x="2" y="3" width="7" height="6" rx="1" fill="#171d16"/>
+    </pattern>
+    <linearGradient id="frame" x1="0" y1="1" x2="0" y2="0">
+      <stop stop-color="#718f42"/>
+      <stop offset="1" stop-color="#cefa69"/>
+    </linearGradient>
+    <linearGradient id="floor" x2="0" y2="1">
+      <stop stop-color="#151819" stop-opacity="0"/>
+      <stop offset="1" stop-color="#151819"/>
+    </linearGradient>
+  </defs>
+  <path fill="#222928" d="M0 0h366v196H0z"/>
+  <path fill="url(#grid)" d="M0 0h366v196H0z"/>
+  <g transform="translate(72 38) rotate(-17 137 37) skewX(-11)">
+    <g stroke="#8ba062" stroke-width="1.5">
+      <rect x="-16" y="29" width="337" height="82" rx="6" fill="#2b3825"/>
+      <rect x="-8" y="15" width="337" height="82" rx="6" fill="#556b36"/>
+    </g>
+    <rect width="337" height="84" rx="6" fill="url(#frame)"/>
+    <rect x="4" y="13" width="99" height="58" rx="3" fill="#354625"/>
+    <rect x="108" y="13" width="99" height="58" rx="3" fill="#253321"/>
+    <rect x="212" y="13" width="99" height="58" rx="3" fill="#354625"/>
+    <path d="M5 0h327v12H5zM5 72h327v12H5z" fill="url(#perforations)"/>
+    <path d="M150 28q0-3 3-1.5l22 13q3 2 0 4l-22 13q-3 1.5-3-1.5Z" fill="#cefa69"/>
+    <path d="M23 58l19-22 12 12 14-15 20 25H23Z" fill="#708a48"/>
+    <circle cx="53" cy="29" r="5" fill="#708a48"/>
+    <path d="M232 38v9m6-15v21m6-28v35m6-24v13m6-20v27m6-23v19m6-28v37m6-23v9m6-15v21m6-25v29" stroke="#708a48" stroke-width="3.5"/>
+  </g>
+  <path fill="url(#floor)" d="M0 54h366v142H0z"/>
+</svg>

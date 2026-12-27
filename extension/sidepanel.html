@@ -3,20 +3,27 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FOliO</title>
+  <title>FOliO · 视频分析</title>
   <link rel="stylesheet" href="sidepanel.css" />
 </head>
 <body>
   <header class="topbar">
-    <span class="brand">FOliO</span>
-    <span id="top-status" class="top-status"></span>
+    <span class="brand"><img src="assets/folio-logo.svg" width="30" height="30" alt="" />FOliO</span>
+    <span class="product">浏览器扩展</span>
+    <span id="top-status" class="top-status" role="status"></span>
+    <span id="account" class="account" hidden>
+      <span id="account-name"></span>
+      <span id="avatar" aria-hidden="true"></span>
+    </span>
   </header>
-
   <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 
   <main class="panel">
-    <section id="login-view" hidden>
-      <h2 class="view-title">登录</h2>
+    <section id="login-view" aria-labelledby="login-title" hidden>
+      <div class="cover">
+        <span class="source">FOliO</span>
+        <h1 id="login-title">登录视频工作台</h1>
+      </div>
       <form id="login-form">
         <label class="field">用户名
           <input id="login-username" autocomplete="username" required />
@@ -26,37 +33,57 @@
         </label>
         <button type="submit" id="login-submit" class="primary">登录</button>
       </form>
-      <p class="hint">还没有账号？请先到网页端注册：<a href="http://localhost:5173" target="_blank" rel="noreferrer">localhost:5173</a></p>
+      <p class="hint">还没有账号？<a href="http://localhost:5173" target="_blank" rel="noreferrer">前往网页端注册</a></p>
     </section>
 
-    <section id="ready-view" hidden>
-      <h2 class="view-title">视频分析</h2>
-      <label class="field">视频链接
-        <textarea id="video-url" rows="2" placeholder="粘贴视频链接，或点击下方按钮自动抓取当前页"></textarea>
-      </label>
-      <button id="grab-btn" type="button" class="ghost">抓取当前页链接</button>
+    <section id="ready-view" aria-labelledby="source-title" hidden>
+      <div class="cover">
+        <span id="source" class="source"></span>
+        <h1 id="source-title">导入视频</h1>
+      </div>
+      <div class="field">
+        <div class="split">
+          <label for="video-url">视频链接</label>
+          <button id="grab-btn" type="button" class="grab">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10a9 9 0 1 0-1 7M21 4v6h-6"/></svg>
+            抓取当前页
+          </button>
+        </div>
+        <div class="control">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M6 11L4 13a5 5 0 0 0 7 7l2-2M18 13l2-2a5 5 0 0 0-7-7l-2 2"/></svg>
+          <textarea id="video-url" rows="2" spellcheck="false" placeholder="粘贴视频链接或分享文案"></textarea>
+        </div>
+      </div>
       <label class="field">分析目标
-        <textarea id="goal" rows="3" maxlength="500"></textarea>
+        <textarea id="goal" rows="3" maxlength="500" placeholder="想从视频中了解什么？"></textarea>
       </label>
       <label class="field">分析模式
-        <select id="mode">
-          <option value="AUTO">自动（AI 识别意图）</option>
-          <option value="GENERAL">通用</option>
-          <option value="LEARNING">学习</option>
-          <option value="REVIEW">审查</option>
-          <option value="CREATION">创作</option>
-        </select>
+        <span class="control">
+          <select id="mode">
+            <option value="AUTO">自动识别</option>
+            <option value="GENERAL">通用模式</option>
+            <option value="LEARNING">学习模式</option>
+            <option value="REVIEW">审查模式</option>
+            <option value="CREATION">创作模式</option>
+          </select>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg>
+        </span>
       </label>
-      <button id="submit-btn" type="button" class="primary">提交分析</button>
+      <button id="submit-btn" type="button" class="primary">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 3l14 9-14 9Z"/></svg>
+        开始分析
+      </button>
     </section>
 
-    <section id="running-view" hidden>
-      <h2 class="view-title">分析进度</h2>
-      <ol id="stage-list" class="stages"></ol>
+    <section id="running-view" aria-labelledby="task-title" hidden>
+      <h1 id="task-title"></h1>
+      <details id="progress" open>
+        <summary>分析进度</summary>
+        <ol id="stage-list" class="stages"></ol>
+      </details>
       <p id="status-message" class="status" role="status" aria-live="polite"></p>
-      <!-- 渲染后的结果容器：由 markdownView.js 用 createElement 填充，不经过 innerHTML -->
       <div id="result" class="result"></div>
-      <button id="back-btn" type="button" class="ghost" hidden>返回</button>
+      <button id="back-btn" type="button" class="ghost" hidden>返回分析设置</button>
     </section>
   </main>
 

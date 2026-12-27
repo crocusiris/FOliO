@@ -1,472 +1,328 @@
 <template>
-  <nav class="rail" :class="{ 'is-open': open }" aria-label="视频库">
-    <div class="rail-head">
-      <a class="brand" href="./" @click.prevent="emit('new')">
-        <BrandMark :size="20" />
-        <span class="brand-name" translate="no">FOliO</span>
-      </a>
-      <button
-        class="btn btn-quiet rail-toggle desktop-only"
-        type="button"
-        aria-label="收起侧边栏"
-        title="收起侧边栏"
-        @click="emit('collapse')"
-      >
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+  <section class="library" aria-labelledby="library-title">
+    <header class="library-head">
+      <h2 id="library-title">最近视频</h2>
+      <label v-if="user && totalCount > 0" class="search">
+        <span class="sr-only">搜索视频名称</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="7" /><path d="m15 15 6 6" />
+        </svg>
+        <input :value="search" type="search" placeholder="搜索视频" @input="emit('update:search', $event.target.value)" />
+      </label>
+    </header>
+
+    <div v-if="!user" class="placeholder">
+      <svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 5h16M8 10h24" />
+        <rect x="4" y="15" width="32" height="21" rx="3" />
+        <path d="m17 21 8 4.5-8 4.5Z" />
+      </svg>
+      <p><button type="button" class="login" @click="emit('login')">登录</button>后，可在这里查看导入的视频和分析笔记。</p>
+    </div>
+    <p v-else-if="listLoading && !totalCount" class="placeholder" role="status">正在载入视频库…</p>
+    <div v-else-if="listError" class="placeholder" role="alert">
+      <span>{{ listError }}</span>
+      <button class="btn btn-ghost" type="button" :disabled="listLoading" @click="emit('reload')">
+        {{ listLoading ? '加载中…' : '重新加载' }}
       </button>
-      <button
-        class="btn btn-quiet rail-toggle mobile-only"
-        type="button"
-        aria-label="关闭侧边栏"
-        @click="emit('close')"
-      >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
+    </div>
+    <p v-else-if="!totalCount" class="placeholder">这里还没有视频。选择本地文件或粘贴链接即可开始。</p>
+    <div v-else-if="!items.length" class="placeholder" role="status">
+      <span>没有找到「{{ search }}」</span>
+      <button class="btn btn-ghost" type="button" @click="emit('update:search', '')">清除搜索</button>
     </div>
 
-    <button class="rail-new" type="button" @click="emit('new')">
-      <span class="new-badge" aria-hidden="true">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-      </span>
-      <span>导入新视频</span>
-    </button>
-
-    <div v-if="uploading" class="rail-upload" role="status">
-      <div class="rail-upload-row">
-        <span>正在上传</span>
-        <span class="num">{{ uploadPercent === null ? '…' : `${uploadPercent}%` }}</span>
-      </div>
-      <div class="rail-upload-bar">
-        <i :style="{ transform: `scaleX(${(uploadPercent || 0) / 100})` }"></i>
-      </div>
-    </div>
-
-    <label v-if="user && totalCount > 0" class="rail-search">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-      <span class="sr-only">搜索视频名称</span>
-      <input
-        :value="search"
-        type="search"
-        placeholder="搜索视频…"
-        @input="emit('update:search', $event.target.value)"
-      />
-    </label>
-
-    <div class="rail-list">
-      <p v-if="!user" class="rail-hint">登录后，你上传和导入的视频会沉淀在这里，随时点开续读与追问。</p>
-      <template v-else>
-        <p v-if="listLoading && !items.length" class="rail-hint">正在整理视频库…</p>
-        <div v-else-if="listError" class="rail-hint">
-          <span>{{ listError }}</span>
-          <button class="btn btn-ghost rail-retry" type="button" @click="emit('reload')">重新加载</button>
-        </div>
-        <p v-else-if="!totalCount" class="rail-hint">视频库还是空的。拖入一节课或粘贴链接，即可开启第一次溯源分析。</p>
-        <div v-else-if="!items.length" class="rail-hint">
-          <span>没有找到「{{ search }}」</span>
-          <button class="btn btn-quiet rail-retry" type="button" @click="emit('update:search', '')">清除搜索</button>
-        </div>
-
-        <span v-if="items.length" class="rail-label">最近</span>
-        <ul v-if="items.length" class="rail-items">
-          <li v-for="item in items" :key="item.id">
-            <div
-              v-if="confirmingId === item.id"
-              class="rail-confirm"
-              role="group"
-              :aria-label="`确认删除 ${item.filename}`"
-            >
-              <span>删除后不可恢复</span>
-              <button class="btn btn-quiet" type="button" @click="confirmingId = null">取消</button>
-              <button class="btn btn-danger" type="button" :disabled="deletingId === item.id" @click="confirmDelete(item)">
-                {{ deletingId === item.id ? '删除中…' : '删除' }}
-              </button>
-            </div>
-            <div v-else class="rail-item" :class="{ 'is-active': item.id === activeId }">
-              <button
-                class="rail-item-main"
-                type="button"
-                :aria-current="item.id === activeId ? 'page' : null"
-                @click="emit('select', item)"
-              >
-                <span class="item-icon" :class="`tone-${statusOf(item).tone}`" aria-hidden="true">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg>
-                </span>
-                <span class="item-text">
-                  <span class="item-name" :title="item.filename">{{ item.filename }}</span>
-                  <span class="item-meta">
-                    <span class="num">{{ formatTime(item.uploadTime) }}</span>
-                    <span class="meta-sep" aria-hidden="true">·</span>
-                    <span class="item-status" :class="`tone-${statusOf(item).tone}`">{{ statusOf(item).label }}</span>
-                  </span>
-                </span>
-              </button>
-              <button
-                class="rail-delete btn btn-quiet"
-                type="button"
-                :aria-label="`删除 ${item.filename}`"
-                title="删除视频"
-                @click="confirmingId = item.id"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg>
-              </button>
-            </div>
-          </li>
-        </ul>
-      </template>
-    </div>
-
-    <div class="rail-foot">
-      <template v-if="user">
-        <span class="avatar" aria-hidden="true">{{ initial }}</span>
-        <span class="foot-meta">
-          <span class="foot-name">{{ user.nickname }}</span>
-        </span>
-        <button class="btn btn-quiet foot-btn" type="button" @click="emit('logout')">退出</button>
-      </template>
-      <template v-else>
-        <button class="btn btn-sand foot-login" type="button" @click="emit('login')">
-          登录 / 注册账号
+    <div v-else class="files" :class="{ 'has-duration': showDuration }">
+      <div class="file-head">
+        <span>视频名称</span>
+        <span v-if="showDuration">时长</span>
+        <span>状态</span>
+        <button
+          type="button"
+          class="sort"
+          :aria-label="ascending ? '导入时间从早到晚，切换为从晚到早' : '导入时间从晚到早，切换为从早到晚'"
+          @click="ascending = !ascending"
+        >
+          导入时间
+          <svg :class="{ ascending }" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v16m-6-6 6 6 6-6" />
+          </svg>
         </button>
-      </template>
+      </div>
+      <ul class="file-list">
+        <li v-for="{ item, status, duration } in rows" :key="item.id" class="file">
+          <div v-if="confirmingId === item.id" class="confirm" role="group" :aria-label="`确认删除 ${item.filename}`" @keydown.esc="cancelDelete">
+            <div>
+              <strong :title="item.filename">{{ item.filename }}</strong>
+              <span>删除后不可恢复</span>
+            </div>
+            <button ref="cancelButtons" class="btn btn-quiet" type="button" :disabled="deletingId !== null" @click="cancelDelete">取消</button>
+            <button class="btn btn-danger" type="button" :disabled="deletingId !== null" @click="emit('delete', item)">
+              {{ deletingId === item.id ? '删除中…' : '删除' }}
+            </button>
+          </div>
+          <template v-else>
+            <button type="button" class="open-video" :title="item.filename" @click="emit('select', item)">
+              <span class="cover" :class="`cover-${status.tone}`" aria-hidden="true">
+                <svg v-if="status.tone === 'busy'" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                  <path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4" />
+                </svg>
+                <svg v-else width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+                  <rect x="2" y="5" width="20" height="14" rx="2" /><path d="m10 9 5 3-5 3z" />
+                </svg>
+                <img v-if="item.coverUrl" :key="item.coverUrl" :src="item.coverUrl" alt="" loading="lazy" referrerpolicy="no-referrer" @error="$event.target.hidden = true" />
+                <span v-if="duration" class="mobile-duration num">{{ duration }}</span>
+              </span>
+              <span class="filename">{{ item.filename }}</span>
+            </button>
+            <span v-if="showDuration" class="duration num">{{ duration || '—' }}</span>
+            <span class="status" :class="`tone-${status.tone}`">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path v-if="status.tone === 'ok'" d="m4 12 5 5L20 6" />
+                <path v-else-if="status.tone === 'busy'" d="M21 10a9 9 0 1 0-1 7M21 4v6h-6" />
+                <path v-else-if="status.tone === 'danger'" d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v6m0 3v.5" />
+                <path v-else d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2" />
+              </svg>
+              {{ status.label }}
+            </span>
+            <span class="import-time num" :title="item.uploadTime">{{ formatTime(item.uploadTime) }}</span>
+            <button
+              type="button"
+              class="btn btn-quiet remove"
+              :aria-label="`删除 ${item.filename}`"
+              title="删除视频"
+              :disabled="deletingId !== null"
+              @click="requestDelete(item.id)"
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+              </svg>
+            </button>
+          </template>
+        </li>
+      </ul>
     </div>
-  </nav>
+  </section>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
-import BrandMark from './BrandMark.vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 const props = defineProps({
-  open: { type: Boolean, default: false },
   user: { type: Object, default: null },
   items: { type: Array, default: () => [] },
   totalCount: { type: Number, default: 0 },
   search: { type: String, default: '' },
-  activeId: { type: [Number, String], default: null },
   activeTasks: { type: Array, default: () => [] },
   deletingId: { type: [Number, String], default: null },
   listLoading: { type: Boolean, default: false },
-  listError: { type: String, default: '' },
-  uploading: { type: Boolean, default: false },
-  uploadPercent: { type: Number, default: null }
+  listError: { type: String, default: '' }
 })
+const emit = defineEmits(['select', 'delete', 'login', 'reload', 'update:search'])
 
-const emit = defineEmits(['new', 'select', 'delete', 'login', 'logout', 'reload', 'collapse', 'close', 'update:search'])
-
+const ascending = ref(false)
 const confirmingId = ref(null)
-const initial = computed(() => (props.user?.nickname || '访').trim().slice(0, 1).toUpperCase())
+const cancelButtons = ref([])
 
 watch(() => props.deletingId, (id, previous) => {
-  if (!id && previous === confirmingId.value) confirmingId.value = null
+  if (id == null && previous === confirmingId.value) confirmingId.value = null
 })
+watch([() => props.user, () => props.search], () => { confirmingId.value = null })
 
-const confirmDelete = item => emit('delete', item)
-
-const statusOf = item => {
-  const task = props.activeTasks.find(entry => String(entry.id) === String(item.id))
-  if (task) return { label: task.type === 'ai' ? '分析中' : '转写中', tone: 'info' }
-  return ({
-    COMPLETED: { label: '可分析', tone: 'ok' },
-    PROCESSING: { label: '处理中', tone: 'info' },
-    FAILED: { label: '处理失败', tone: 'danger' }
-  })[item.status] || { label: '等待处理', tone: 'muted' }
+const requestDelete = async id => {
+  confirmingId.value = id
+  await nextTick()
+  cancelButtons.value[0]?.focus()
 }
 
-const formatTime = value => {
-  if (!value) return '--'
+const cancelDelete = async event => {
+  if (props.deletingId !== null) return
+  const row = event.currentTarget.closest('li')
+  confirmingId.value = null
+  await nextTick()
+  row?.querySelector('.remove')?.focus()
+}
+
+const mediaStatus = {
+  COMPLETED: { label: '可分析', tone: 'ok' },
+  PROCESSING: { label: '处理中', tone: 'busy' },
+  FAILED: { label: '处理失败', tone: 'danger' }
+}
+
+const rows = computed(() => {
+  const tasks = new Map(props.activeTasks.map(task => [String(task.id), task.type]))
+  return props.items.map(item => {
+    const task = tasks.get(String(item.id))
+    const status = task
+      ? { label: task === 'ai' ? '分析中' : '转写中', tone: 'busy' }
+      : mediaStatus[item.status] || { label: '等待处理', tone: 'muted' }
+    return { item, status, duration: formatDuration(item.durationSeconds), time: Date.parse(item.uploadTime) || 0 }
+  }).sort((a, b) => ascending.value ? a.time - b.time : b.time - a.time)
+})
+
+const showDuration = computed(() => rows.value.some(row => row.duration))
+
+const pad = n => String(n).padStart(2, '0')
+function formatDuration(value) {
+  if (!Number.isFinite(value) || value <= 0) return ''
+  const seconds = Math.floor(value)
+  const hours = Math.floor(seconds / 3600)
+  return `${hours ? pad(hours) + ':' : ''}${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`
+}
+
+function formatTime(value) {
+  if (!value) return '—'
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '--'
-  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  if (Number.isNaN(date.getTime())) return '—'
+  const day = `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return date.getFullYear() === new Date().getFullYear() ? `${day} ${clock}` : `${date.getFullYear()}/${day}`
 }
 </script>
 
 <style scoped>
-.rail {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  height: 100%;
-  padding: 14px 12px 12px;
-}
-
-.rail-head {
+.library { min-width: 0; }
+.library-head, .search, .placeholder, .open-video, .sort, .status, .confirm {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 2px 4px;
 }
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--ink);
-  text-decoration: none;
-}
-.brand-name {
-  font-family: var(--font-serif);
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  line-height: 1;
-}
-
-.rail-toggle {
-  width: 32px;
-  min-height: 32px;
-  padding: 0;
-  border-radius: 8px;
-}
-.mobile-only { display: none; }
-
-/* Claude 标志性的 "+ New chat" 轻巧动作项 */
-.rail-new {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 38px;
-  padding: 6px 8px;
-  margin-top: 2px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 13.5px;
-  font-weight: 500;
-  text-align: left;
-  transition: background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
-}
-.rail-new:active { transform: scale(0.985); }
-.new-badge {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  background: var(--brand);
-  color: var(--surface);
-  transition: background-color 140ms var(--ease-out);
-}
-@media (hover: hover) and (pointer: fine) {
-  .rail-new:hover { background: rgb(20 20 19 / 5%); }
-  .rail-new:hover .new-badge { background: var(--brand-hover); }
-}
-
-.rail-upload {
-  display: grid;
-  gap: 6px;
-  padding: 9px 10px;
-  border-radius: var(--radius-s);
-  background: var(--surface);
-  box-shadow: var(--ring);
-  font-size: 12px;
-  color: var(--ink-2);
-}
-.rail-upload-row { display: flex; justify-content: space-between; align-items: center; }
-.rail-upload-bar { height: 4px; border-radius: 4px; background: var(--sand); overflow: hidden; }
-.rail-upload-bar i {
-  display: block;
-  height: 100%;
-  background: var(--brand);
-  transform-origin: left;
-  transition: transform 220ms var(--ease-out);
-}
-
-.rail-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.library-head { justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.library-head h2 { margin: 0; flex: none; font-size: 24px; font-weight: 600; line-height: 1.4; }
+.search {
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  width: 214px;
+  min-width: 0;
   padding: 0 10px;
-  min-height: 34px;
-  border-radius: 9px;
-  background: rgb(255 255 255 / 55%);
-  box-shadow: 0 0 0 1px rgb(20 20 19 / 7%);
-  color: var(--ink-4);
-  transition: background-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
-}
-.rail-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font-size: 13px;
-  color: var(--ink);
-}
-.rail-search input::placeholder { color: var(--ink-4); }
-.rail-search:focus-within {
-  background: var(--surface-elevated);
-  box-shadow: 0 0 0 1px var(--brand);
-}
-
-.rail-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  margin: 0 -4px;
-  padding: 4px 4px 0;
-}
-.rail-hint {
-  display: grid;
-  gap: 8px;
-  justify-items: start;
-  padding: 10px 8px;
-  color: var(--ink-3);
-  font-size: 12.5px;
-  line-height: 1.65;
-}
-.rail-retry { min-height: 30px; font-size: 12px; }
-.rail-label {
-  display: block;
-  margin: 4px 8px 6px;
-  color: var(--ink-4);
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-}
-.rail-items {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 2px;
-}
-
-/* 严格无左侧竖线装饰（P-38），使用整块暖沙底色区分选中态 */
-.rail-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border-radius: 9px;
-  transition: background-color 140ms var(--ease-out);
-}
-.rail-item.is-active {
-  background: var(--sand);
-}
-.rail-item-main {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
   gap: 9px;
-  align-items: center;
-  padding: 8px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  text-align: left;
-}
-.item-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  background: rgb(20 20 19 / 7%);
   color: var(--ink-3);
+  background: #151719;
 }
-.rail-item.is-active .item-icon {
-  background: var(--brand-soft);
-  color: var(--brand-ink);
-}
-.item-icon.tone-info { background: var(--info-soft); color: var(--info); }
-.item-icon.tone-danger { background: var(--danger-soft); color: var(--danger); }
-
-.item-text { min-width: 0; display: grid; gap: 2px; }
-.item-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--ink-2);
-}
-.rail-item.is-active .item-name {
+.search svg { flex: none; }
+.search input {
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
   color: var(--ink);
-  font-weight: 500;
-}
-.item-meta {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--ink-4);
-}
-.meta-sep { opacity: 0.6; }
-.item-status.tone-ok { color: var(--ink-3); }
-.item-status.tone-info { color: var(--info); }
-.item-status.tone-danger { color: var(--danger); }
-
-.rail-delete {
-  position: absolute;
-  right: 4px;
-  width: 28px;
-  min-height: 28px;
+  min-height: 35px;
   padding: 0;
-  border-radius: 7px;
-  opacity: 0;
-  transition: opacity 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  font-size: 14px;
 }
-.rail-item:focus-within .rail-delete { opacity: 1; }
-
-.rail-confirm {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 7px 8px;
+.search input::placeholder { color: var(--ink-3); }
+.search:focus-within { border-color: var(--brand); }
+.placeholder {
+  min-height: 165px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: 22px;
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 9px;
-  background: var(--danger-soft);
-  font-size: 12px;
-  color: var(--danger);
+  color: var(--ink-3);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
-.rail-confirm span { flex: 1; }
-.rail-confirm .btn { min-height: 26px; padding: 0 9px; font-size: 12px; }
-
-@media (hover: hover) and (pointer: fine) {
-  .rail-item:not(.is-active):hover { background: rgb(20 20 19 / 4.5%); }
-  .rail-item:hover .rail-delete { opacity: 1; }
-  .rail-item:hover .rail-item-main { padding-right: 34px; }
-  .rail-delete:hover { color: var(--danger) !important; background: rgb(181 51 51 / 9%) !important; }
-}
-
-.rail-foot {
-  display: flex;
+.placeholder p { margin: 0; }
+.placeholder svg { color: var(--ink-4); }
+.login, .sort, .open-video { border: 0; background: transparent; padding: 0; color: inherit; text-align: left; }
+.login { color: var(--brand); font-weight: 600; margin-right: 3px; }
+.files { --columns: minmax(0, 1fr) 16% 16% 36px; }
+.files.has-duration { --columns: minmax(0, 1fr) 12% 15% 16% 36px; }
+.file-head, .file {
+  display: grid;
+  grid-template-columns: var(--columns);
   align-items: center;
-  gap: 10px;
-  padding: 10px 4px 2px;
-  border-top: 1px solid var(--line);
+  padding: 0 10px;
 }
-.avatar {
-  width: 30px;
-  height: 30px;
+.file-head { border-radius: 5px 5px 0 0; font-size: 13px; color: var(--ink-3); background: var(--surface-elevated); }
+.sort { gap: 5px; min-height: 38px; justify-self: start; }
+.sort .ascending { transform: rotate(180deg); }
+.file-list { list-style: none; padding: 0; margin: 0; }
+.file {
+  position: relative;
+  min-height: 65px;
+  border-bottom: 1px solid var(--line);
+}
+.open-video { gap: 16px; padding: 10px 14px 10px 0; min-width: 0; font-size: 15px; }
+.open-video::after { content: ''; position: absolute; inset: 0; }
+.cover {
+  position: relative;
+  overflow: hidden;
   flex: none;
-  border-radius: 999px;
+  width: 74px;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
   display: grid;
   place-items: center;
-  background: var(--charcoal);
-  color: var(--surface);
-  font-size: 12.5px;
-  font-weight: 500;
+  background: #253e46;
+  color: #a3d7e2;
 }
-.foot-meta { flex: 1; min-width: 0; display: grid; }
-.foot-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink);
+.cover-busy { background: #4a4058; color: #ead9ff; }
+.cover-danger { background: #493233; color: #ffc6c8; }
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mobile-duration { display: none; }
+.filename, .confirm strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.duration { font: 14px/1.3 var(--font-mono); color: var(--ink-2); }
+.import-time { color: var(--ink-3); font-size: 14px; }
+.status { gap: 7px; font-size: 14px; }
+.tone-ok { color: var(--brand); }
+.tone-busy { color: var(--ink-2); }
+.tone-danger { color: var(--danger); }
+.tone-muted { color: var(--ink-3); }
+.remove { position: relative; width: 36px; color: var(--ink-3); padding: 0; }
+.confirm { grid-column: 1 / -1; gap: 8px; padding: 8px 0; }
+.confirm div { display: grid; flex: 1; min-width: 0; }
+.confirm strong { font-weight: 500; }
+.confirm span { color: var(--danger); font-size: 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .file:hover { background: var(--surface); }
+  .sort:hover, .open-video:hover { color: var(--brand); }
+  .remove:hover { color: var(--danger); }
+  .login:hover { text-decoration: underline; }
 }
-.foot-btn { min-height: 30px; padding: 0 10px; font-size: 12.5px; }
-.foot-login { width: 100%; min-height: 36px; font-size: 13px; }
-
-@media (max-width: 1279px) {
-  .desktop-only { display: none; }
-  .mobile-only { display: inline-flex; }
+@media (max-width: 790px) {
+  .library-head h2 { font-size: 21px; }
+  .search { width: min(180px, 57%); }
+  .search input { min-height: 39px; font-size: 16px; }
+  .file-head { display: none; }
+  .file-list { border-top: 1px solid var(--line); }
+  .file {
+    grid-template-columns: minmax(0, 1fr) auto auto 40px;
+    padding: 12px 0 12px 84px;
+    gap: 5px 10px;
+  }
+  .open-video { grid-area: 1 / 1 / 2 / 4; padding: 0; }
+  .cover { position: absolute; left: 0; top: 50%; transform: translateY(-50%); }
+  .status { grid-area: 2 / 1 / 3 / 2; gap: 4px; }
+  .duration { grid-area: 2 / 2 / 3 / 3; }
+  .import-time { grid-area: 2 / 3 / 3 / 4; }
+  .duration, .status, .import-time { font-size: 12px; white-space: nowrap; }
+  .remove { grid-area: 1 / 4 / 3 / 5; min-height: 40px; width: 40px; }
+  .confirm { margin-left: -84px; padding: 0; }
 }
-@media (max-width: 860px) {
-  .rail-delete { opacity: 1; }
+@media (max-width: 500px) {
+  .duration, .status svg { display: none; }
+  .mobile-duration {
+    display: block;
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    padding: 0 3px;
+    border-radius: 2px;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--ink);
+    background: rgb(0 0 0 / 75%);
+  }
+  .file { column-gap: 4px; }
+}
+@media (max-width: 365px) {
+  .cover { width: 54px; }
+  .file { padding-left: 62px; }
+  .confirm { margin-left: -62px; }
 }
 </style>
