@@ -73,6 +73,32 @@ class FfmpegUtilsTest {
 
     @Test
     @DisabledOnOs(OS.WINDOWS)
+    void suppressesAudioExtractionFailureOnlyForConfirmedVideoWithoutAudio(@TempDir Path dir) throws Exception {
+        Path fake = fakeFfmpeg(dir, "exit 1\n");
+        Path probe = dir.resolve("ffprobe");
+        Files.writeString(probe, """
+                #!/bin/sh
+                for source in "$@"; do :; done
+                case "$source" in
+                    silent.mp4) echo video ;;
+                    audible.mp4) echo video; echo audio ;;
+                    *) echo subtitle ;;
+                esac
+                """);
+        Files.setPosixFilePermissions(probe, PosixFilePermissions.fromString("rwx------"));
+        FfmpegUtils ffmpeg = new FfmpegUtils(fake.toString());
+        Path pattern = dir.resolve("audio_%03d.wav");
+
+        ffmpeg.segmentAudioToWav("silent.mp4", pattern, 60);
+        for (String source : List.of("audible.mp4", "subtitles.srt")) {
+            assertThatThrownBy(() -> ffmpeg.segmentAudioToWav(source, pattern, 60))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("FFmpeg 执行失败");
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
     void nonZeroExitThrowsIllegalStateException(@TempDir Path dir) throws Exception {
         Path fake = fakeFfmpeg(dir, "exit 1\n");
         FfmpegUtils ffmpeg = new FfmpegUtils(fake.toString());

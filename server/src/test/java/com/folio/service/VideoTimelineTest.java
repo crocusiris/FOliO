@@ -9,8 +9,20 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class VideoTimelineTest {
+
+    @Test
+    void silentAsrResponseIsDifferentFromAMissingResult() throws Exception {
+        var mapper = new ObjectMapper();
+        assertThat(AliyunAsrUtils.parseTranscription(mapper.readTree("{\"text\":\"\"}"))).isEmpty();
+        assertThat(AliyunAsrUtils.parseTranscription(mapper.readTree("{\"segments\":[]}"))).isEmpty();
+        assertThatThrownBy(() -> AliyunAsrUtils.parseTranscription(mapper.readTree("{}")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> AliyunAsrUtils.parseTranscription(mapper.readTree("{\"error\":\"busy\",\"text\":\"\"}")))
+                .isInstanceOf(IllegalStateException.class);
+    }
 
     @Test
     void sentenceTimestampsSurviveAndLaterFramesAreNotCollapsedToZero() {

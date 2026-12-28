@@ -31,6 +31,9 @@ public class AnalysisStatusService {
         }
         AgentState result = checkpointService.loadResult(mediaId, goal, mode);
         if (result != null && result.result() != null) {
+            if (!result.incompleteBranches().isEmpty() && dispatchService.isActive(mediaId, goal, mode)) {
+                return TaskStatus.of(TaskStatus.State.PROCESSING, "正在补充解析并更新报告");
+            }
             return TaskStatus.completed(result);
         }
 

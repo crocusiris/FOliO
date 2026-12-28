@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
-/** 一次链接导入独占一个目录，包含分片、Cookie 副本、诊断和最终视频。 */
+/** 一次导入独占一个目录，包含下载分片、Cookie 副本、诊断和转码产物。 */
 public final class VideoDownload implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(VideoDownload.class);
     private static final long MAX_BYTES = 2L * 1024 * 1024 * 1024;
@@ -27,7 +27,7 @@ public final class VideoDownload implements AutoCloseable {
     private String filename;
 
     VideoDownload(Duration timeout) throws IOException {
-        directory = Files.createTempDirectory("folio-url-");
+        directory = Files.createTempDirectory("folio-import-");
         deadline = System.nanoTime() + timeout.toNanos();
     }
 
@@ -42,6 +42,12 @@ public final class VideoDownload implements AutoCloseable {
         if (name.isBlank()) name = "在线视频";
         int length = Math.min(name.codePointCount(0, name.length()), 120);
         filename = name.substring(0, name.offsetByCodePoints(0, length)) + ".mp4";
+    }
+
+    void completeUpload(Path video, String filename) {
+        this.video = video;
+        this.filename = filename.toLowerCase(Locale.ROOT).endsWith(".mp4") ? filename
+                : filename.substring(0, filename.lastIndexOf('.')) + ".mp4";
     }
 
     public Path video() { return video; }
@@ -98,7 +104,7 @@ public final class VideoDownload implements AutoCloseable {
     }
 
     private static BusinessException timeout() {
-        return new BusinessException(ErrorCode.GATEWAY_TIMEOUT, "视频导入超时，请重试或改为上传本地文件");
+        return new BusinessException(ErrorCode.GATEWAY_TIMEOUT, "视频处理超时，请稍后重试或分段上传");
     }
 
     // 只检查有界的诊断尾部，不将源站签名、Cookie 路径或子进程输出返回给用户。
@@ -124,11 +130,11 @@ public final class VideoDownload implements AutoCloseable {
     }
 
     static BusinessException invalidVideo() {
-        return new BusinessException(ErrorCode.UNPROCESSABLE, "未获得有效的视频文件，请使用可播放的单视频链接");
+        return new BusinessException(ErrorCode.UNPROCESSABLE, "未获得有效的视频文件，请检查视频是否完整且含有可播放的画面");
     }
 
     private static BusinessException tooLarge() {
-        return new BusinessException(ErrorCode.PAYLOAD_TOO_LARGE, "链接视频超过 2 GiB，请压缩或分段上传");
+        return new BusinessException(ErrorCode.PAYLOAD_TOO_LARGE, "视频超过 2 GiB，请压缩或分段上传");
     }
 
     @Override

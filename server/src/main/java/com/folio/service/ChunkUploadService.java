@@ -15,14 +15,9 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestOutputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -43,15 +38,18 @@ public class ChunkUploadService {
     private final RedissonClient redissonClient;
     private final MinioUtils minioUtils;
     private final MediaService mediaService;
+    private final MediaIngestService ingestService;
 
     public ChunkUploadService(StringRedisTemplate redisTemplate,
                               RedissonClient redissonClient,
                               MinioUtils minioUtils,
-                              MediaService mediaService) {
+                              MediaService mediaService,
+                              MediaIngestService ingestService) {
         this.redisTemplate = redisTemplate;
         this.redissonClient = redissonClient;
         this.minioUtils = minioUtils;
         this.mediaService = mediaService;
+        this.ingestService = ingestService;
     }
 
     public String initialize(String filename, int totalChunks, Long userId) throws IOException {
@@ -116,7 +114,7 @@ public class ChunkUploadService {
         validateUploadId(uploadId);
         RLock mergeLock = redissonClient.getLock("lock:upload:merge:" + uploadId);
         // 这两种情况是客户端可重试的“状态冲突”，不是服务端故障：用 BusinessException 标成 409，
-        // 避免和本类中真正的内部错误（如 md5Digest 的 IllegalStateException）混在一起被兜底成 500。
+        // 避免和本类中真正的内部错误混在一起被兜底成 500。
         if (!mergeLock.tryLock()) {
             throw new BusinessException(ErrorCode.CONFLICT, "该上传任务正在合并中，请稍后重试");
         }
@@ -135,19 +133,15 @@ public class ChunkUploadService {
             }
 
             Path mergedFile = Files.createTempFile("folio-merged-", fileSuffix(filename));
-            MessageDigest digest = md5Digest();
             try {
-                try (OutputStream fileOutput = Files.newOutputStream(mergedFile);
-                     DigestOutputStream digestOutput = new DigestOutputStream(fileOutput, digest);
-                     BufferedOutputStream output = new BufferedOutputStream(digestOutput)) {
+                try (var output = new BufferedOutputStream(Files.newOutputStream(mergedFile))) {
                     for (int i = 0; i < totalChunks; i++) {
                         minioUtils.copyObjectTo(chunkObjectName(uploadId, i), output);
                     }
                 }
 
-                String fileUrl = minioUtils.uploadLocalFile(mergedFile.toFile(), filename);
-                MediaFile mediaFile = mediaService.saveUploadedMedia(
-                        filename, fileUrl, userId, HexFormat.of().formatHex(digest.digest()));
+                // 播放格式检查和转码在合并锁内完成。失败时不写回执、不删分片，可直接重试。
+                MediaFile mediaFile = ingestService.ingestLocal(mergedFile, filename, userId);
                 // 先记成功再清现场。清理失败或客户端重试，都不会再插一条媒体记录。
                 // The receipt must outlive the resumable metadata, including the
                 // small time gap between these Redis calls near expiry.
@@ -208,14 +202,6 @@ public class ChunkUploadService {
         // Keep the small ownership metadata and part indexes until their TTL expires.
         // A client that missed the successful response checks /upload-status first;
         // deleting them would make it start over and insert a duplicate media record.
-    }
-
-    private MessageDigest md5Digest() {
-        try {
-            return MessageDigest.getInstance("MD5");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("MD5 is not available", e);
-        }
     }
 
     private String uploadKey(String uploadId) {

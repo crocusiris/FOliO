@@ -2,6 +2,8 @@ package com.folio.service;
 
 import com.folio.dto.TranscriptSegment;
 import com.folio.dto.VideoContext;
+import com.folio.dto.VideoContext.Branch;
+import com.folio.dto.VideoContext.Picture;
 import com.folio.utils.FfmpegUtils;
 import com.folio.utils.MinioUtils;
 import com.folio.utils.OcrUtils;
@@ -12,14 +14,11 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
-import javax.imageio.ImageIO;
-import java.awt.Graphics2D;
-import java.awt.image.BufferedImage;
-import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -123,38 +122,45 @@ public class VideoContextService {
     }
 
     public VideoContext build(String videoPath, String userGoal, String traceId) {
+        return extract(videoPath, userGoal, traceId, null);
+    }
+
+    public VideoContext recover(VideoContext previous, String userGoal, String traceId) {
+        if (previous.incompleteBranches().isEmpty()) return previous.withGoal(userGoal);
+        return extract(previous.source(), userGoal, traceId, previous);
+    }
+
+    private VideoContext extract(String videoPath, String userGoal, String traceId, VideoContext previous) {
+        boolean runAsr = previous == null || previous.incompleteBranches().contains(Branch.ASR);
+        boolean runOcr = previous == null || previous.incompleteBranches().contains(Branch.OCR);
+        AtomicBoolean partialSpeech = new AtomicBoolean();
+        AtomicBoolean partialFrames = new AtomicBoolean();
         Path workDir = Path.of(System.getProperty("java.io.tmpdir"), "video-context-" + UUID.randomUUID());
         List<String> uploadedEvidenceFrames = new CopyOnWriteArrayList<>();
         AtomicBoolean workDirRetained = new AtomicBoolean(false);
-        CountDownLatch branchesFinished = new CountDownLatch(2);
+        CountDownLatch branchesFinished = new CountDownLatch((runAsr ? 1 : 0) + (runOcr ? 1 : 0));
         boolean cleanupWorkDir = true;
         try {
             Files.createDirectories(workDir);
             // 上传到 MinIO 的视频单次落到工作目录临时文件供 ASR 和抽帧共用，避免两次 HTTP 读取与定位。
             String readableVideoPath = resolveReadableVideoPath(videoPath, workDir);
             // 两条分支各跑各的，单路挂掉还能带着另一半信息继续往下走。
-            Future<BranchResult<TranscriptSegment>> transcriptFuture = submitBranch(
-                    asrExecutor,
-                    branchesFinished,
-                    () -> transcriptionService.transcribe(
-                            readableVideoPath, workDir.resolve("audio"), traceId));
-            Future<BranchResult<FramePart>> frameFuture = submitBranch(
-                    ocrExecutor,
-                    branchesFinished,
-                    () -> extractKeyFrames(
-                            readableVideoPath,
-                            videoPath,
-                            workDir.resolve("frames"),
-                            traceId,
-                            uploadedEvidenceFrames,
-                            workDirRetained));
+            Future<BranchResult<TranscriptSegment>> transcriptFuture = runAsr
+                    ? submitBranch(asrExecutor, branchesFinished, () -> transcriptionService.transcribe(
+                            readableVideoPath, workDir.resolve("audio"), traceId, () -> partialSpeech.set(true)))
+                    : CompletableFuture.completedFuture(BranchResult.success(savedTranscript(previous)));
+            Future<BranchResult<Picture>> frameFuture = runOcr
+                    ? submitBranch(ocrExecutor, branchesFinished, () -> extractKeyFrames(
+                            readableVideoPath, videoPath, workDir.resolve("frames"), traceId,
+                            uploadedEvidenceFrames, workDirRetained, partialFrames))
+                    : CompletableFuture.completedFuture(BranchResult.success(previous.recoveryFrames()));
             try {
                 long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(60);
                 BranchResult<TranscriptSegment> transcriptResult = awaitBranch(transcriptFuture, deadline);
-                BranchResult<FramePart> frameResult = awaitBranch(frameFuture, deadline);
+                BranchResult<Picture> frameResult = awaitBranch(frameFuture, deadline);
                 return finishContext(
                         videoPath, userGoal, traceId, transcriptResult, frameResult, uploadedEvidenceFrames,
-                        workDir.resolve("audio"));
+                        workDir.resolve("audio"), partialSpeech.get(), partialFrames.get(), previous);
             } catch (TimeoutException e) {
                 cleanupWorkDir = cancelBranches(branchesFinished, transcriptFuture, frameFuture);
                 throw new IllegalStateException("VideoContext 分支处理超过总时间预算", e);
@@ -221,13 +227,39 @@ public class VideoContextService {
                 });
     }
 
+    private static List<TranscriptSegment> savedTranscript(VideoContext context) {
+        return context.segments().stream()
+                .filter(segment -> !segment.transcript().isBlank())
+                .map(segment -> new TranscriptSegment(segment.startMs(), segment.endMs(), segment.transcript()))
+                .toList();
+    }
+
     private VideoContext finishContext(String videoPath,
                                        String userGoal,
                                        String traceId,
                                        BranchResult<TranscriptSegment> transcriptResult,
-                                       BranchResult<FramePart> frameResult,
+                                       BranchResult<Picture> frameResult,
                                        List<String> uploadedEvidenceFrames,
-                                       Path audioDir) {
+                                       Path audioDir, boolean partialSpeech, boolean partialFrames,
+                                       VideoContext previous) {
+        var incomplete = EnumSet.noneOf(Branch.class);
+        if (transcriptResult.failed() || partialSpeech) incomplete.add(Branch.ASR);
+        if (frameResult.failed() || partialFrames) incomplete.add(Branch.OCR);
+        if (previous != null && !incomplete.isEmpty()) {
+            // 允许两路在不同轮次恢复。仍失败的分支沿用旧证据，避免覆盖可用的部分结果。
+            if (incomplete.contains(Branch.OCR)) {
+                deleteEvidenceFrames(uploadedEvidenceFrames);
+                uploadedEvidenceFrames.clear();
+                frameResult = BranchResult.success(previous.recoveryFrames());
+            }
+            if (incomplete.equals(previous.incompleteBranches())) {
+                telemetry.increment(traceId, "contextRecoveryDeferred", 1);
+                return previous.withGoal(userGoal);
+            }
+            if (incomplete.contains(Branch.ASR)) {
+                transcriptResult = BranchResult.success(savedTranscript(previous));
+            }
+        }
         if (transcriptResult.failed() && frameResult.failed()) {
             IllegalStateException failure = new IllegalStateException(
                     "ASR 和 OCR 分支均失败", transcriptResult.error());
@@ -246,7 +278,9 @@ public class VideoContextService {
         }
         List<VideoContext.VideoSegment> segments = merge(transcriptResult.items(), frameResult.items());
         if (segments.isEmpty()) throw new IllegalStateException("视频未解析出有效语音或画面文字");
-        return new VideoContext(videoPath, userGoal, segments, AudioWaveform.read(audioDir));
+        List<Integer> waveform = AudioWaveform.read(audioDir);
+        if (waveform.isEmpty() && previous != null) waveform = previous.waveform();
+        return new VideoContext(videoPath, userGoal, segments, waveform, incomplete, frameResult.items());
     }
 
     private <T> Future<BranchResult<T>> submitBranch(
@@ -288,12 +322,12 @@ public class VideoContextService {
         }
     }
 
-    private List<FramePart> extractKeyFrames(String videoPath,
+    private List<Picture> extractKeyFrames(String videoPath,
                                              String fallbackVideoSource,
                                              Path frameDir,
                                              String traceId,
                                              List<String> uploadedEvidenceFrames,
-                                             AtomicBoolean workDirRetained) throws Exception {
+                                             AtomicBoolean workDirRetained, AtomicBoolean partialFrames) throws Exception {
         Files.createDirectories(frameDir);
         List<Long> timestamps = new ArrayList<>();
         ffmpegUtils.extractKeyFrames(
@@ -311,34 +345,32 @@ public class VideoContextService {
             return List.of();
         }
         return processSelectedFrames(
-                selectedFrames, fallbackVideoSource, traceId, uploadedEvidenceFrames, workDirRetained);
+                selectedFrames, fallbackVideoSource, traceId, uploadedEvidenceFrames, workDirRetained, partialFrames);
     }
 
     private List<SelectedFrame> selectDeduplicatedFrames(List<Path> frameFiles, List<Long> timestamps)
             throws Exception {
         List<SelectedFrame> selected = new ArrayList<>();
-        Long previousHash = null;
+        FrameSignature previous = null;
         for (int i = 0; i < frameFiles.size(); i++) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException("关键帧去重已取消");
             }
             Path frameFile = frameFiles.get(i);
-            long imageHash = differenceHash(frameFile.toFile());
-            if (previousHash != null && Long.bitCount(previousHash ^ imageHash) <= 5) {
-                continue;
-            }
-            previousHash = imageHash;
+            FrameSignature current = FrameSignature.read(frameFile);
+            if (current != null && current.matches(previous)) continue;
+            previous = current;
             long timestampMs = i < timestamps.size() ? timestamps.get(i) : i * FALLBACK_FRAME_INTERVAL_MS;
             selected.add(new SelectedFrame(selected.size(), frameFile, timestampMs));
         }
         return selected;
     }
 
-    private List<FramePart> processSelectedFrames(List<SelectedFrame> selectedFrames,
+    private List<Picture> processSelectedFrames(List<SelectedFrame> selectedFrames,
                                                   String fallbackVideoSource,
                                                   String traceId,
                                                   List<String> uploadedEvidenceFrames,
-                                                  AtomicBoolean workDirRetained) throws Exception {
+                                                  AtomicBoolean workDirRetained, AtomicBoolean partialFrames) throws Exception {
         int total = selectedFrames.size();
         int concurrency = Math.min(frameConcurrency, total);
         ExecutorService fallbackExecutor = null;
@@ -356,7 +388,7 @@ public class VideoContextService {
         ExecutorCompletionService<FrameOutcome> completionService = new ExecutorCompletionService<>(targetExecutor);
         Map<Future<FrameOutcome>, FrameTaskHandle> activeHandles = new LinkedHashMap<>();
         AtomicBoolean cancelled = new AtomicBoolean(false);
-        FramePart[] orderedParts = new FramePart[total];
+        Picture[] orderedParts = new Picture[total];
         int failedFrames = 0;
         boolean completedNormally = false;
 
@@ -405,10 +437,11 @@ public class VideoContextService {
             }
         }
 
-        List<FramePart> result = new ArrayList<>(total);
-        for (FramePart part : orderedParts) {
+        List<Picture> result = new ArrayList<>(total);
+        for (Picture part : orderedParts) {
             if (part != null) result.add(part);
         }
+        if (failedFrames > 0) partialFrames.set(true);
         if (result.isEmpty() && failedFrames > 0) {
             throw new IllegalStateException("所有 OCR 关键帧均处理失败");
         }
@@ -491,7 +524,7 @@ public class VideoContextService {
             throw new InterruptedException("OCR 关键帧上传后已取消");
         }
 
-        return FrameOutcome.success(frame.index(), new FramePart(timestampMs, ocrText, frameUrl));
+        return FrameOutcome.success(frame.index(), new Picture(timestampMs, ocrText, frameUrl));
     }
 
     private FrameOutcome unwrapFrameOutcome(Future<FrameOutcome> future) throws Exception {
@@ -554,33 +587,12 @@ public class VideoContextService {
         return false;
     }
 
-    private List<VideoContext.VideoSegment> merge(List<TranscriptSegment> transcripts, List<FramePart> frames) {
+    private List<VideoContext.VideoSegment> merge(List<TranscriptSegment> transcripts, List<Picture> frames) {
         return VideoTimeline.assemble(
                 transcripts,
                 frames.stream()
                         .map(frame -> new VideoTimeline.Frame(frame.timestampMs(), frame.ocrText(), frame.frameName()))
                         .toList());
-    }
-
-    private long differenceHash(File imageFile) throws Exception {
-        BufferedImage source = ImageIO.read(imageFile);
-        if (source == null) return 0;
-        BufferedImage scaled = new BufferedImage(9, 8, BufferedImage.TYPE_BYTE_GRAY);
-        Graphics2D graphics = scaled.createGraphics();
-        try {
-            graphics.drawImage(source, 0, 0, 9, 8, null);
-        } finally {
-            graphics.dispose();
-        }
-
-        long hash = 0;
-        for (int y = 0; y < 8; y++) {
-            for (int x = 0; x < 8; x++) {
-                hash <<= 1;
-                if (scaled.getRGB(x, y) > scaled.getRGB(x + 1, y)) hash |= 1;
-            }
-        }
-        return hash;
     }
 
     private void appendTimestamp(String line, List<Long> timestamps) {
@@ -612,8 +624,8 @@ public class VideoContextService {
     private record FrameTaskHandle(Future<FrameOutcome> future, AtomicInteger state, CountDownLatch done) {
     }
 
-    private record FrameOutcome(int index, FramePart framePart, boolean ocrFailed) {
-        private static FrameOutcome success(int index, FramePart part) {
+    private record FrameOutcome(int index, Picture framePart, boolean ocrFailed) {
+        private static FrameOutcome success(int index, Picture part) {
             return new FrameOutcome(index, part, false);
         }
 
@@ -624,9 +636,6 @@ public class VideoContextService {
         private static FrameOutcome cancelled(int index) {
             return new FrameOutcome(index, null, false);
         }
-    }
-
-    private record FramePart(long timestampMs, String ocrText, String frameName) {
     }
 
     private record BranchResult<T>(List<T> items, Exception error) {

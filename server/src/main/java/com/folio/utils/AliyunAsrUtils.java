@@ -75,9 +75,7 @@ public class AliyunAsrUtils {
         Exception lastError = null;
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
             try {
-                List<TimedText> pieces = transcribe(file);
-                if (pieces.isEmpty()) throw new IllegalStateException("ASR 返回空文本");
-                return pieces;
+                return transcribe(file);
             } catch (IOException e) {
                 lastError = e;
                 log.warn("asr_attempt_failed attempt={} file={}", attempt + 1, file.getName(), e);
@@ -100,6 +98,11 @@ public class AliyunAsrUtils {
     }
 
     public static List<TimedText> parseTranscription(JsonNode root) {
+        // 服务明确给出空文本或空分段表示这段没有语音，不能让静音片段永远触发补跑。
+        if (root == null || root.hasNonNull("error")
+                || (!root.path("text").isTextual() && !root.path("segments").isArray())) {
+            throw new IllegalStateException("ASR 响应缺少转写结果");
+        }
         List<TimedText> timed = new ArrayList<>();
         JsonNode segments = root.path("segments");
         if (segments.isArray()) {

@@ -441,3 +441,62 @@ test('discardMediaWorkspace removes both folio and legacy dovideo draft keys', (
   assert.equal(localStorage.getItem('dovideo:goal:7'), null)
   assert.equal(localStorage.getItem('dovideo:mode:7'), null)
 })
+
+test('a fresh browser restores the latest report and its verified turns, then switches scopes', async () => {
+  let historyRequests = 0
+  const reports = [
+    { mode: 'LEARNING', goal: '第一份报告' },
+    { mode: 'GENERAL', goal: '另外一个目标' }
+  ]
+  globalThis.fetch = async url => {
+    const { pathname, searchParams } = new URL(url, 'http://localhost')
+    if (pathname === '/analysis/history') {
+      historyRequests++
+      return json(reports)
+    }
+    if (pathname === '/media/playback') return json('http://localhost/movie.mp4')
+    if (pathname === '/analysis/analysis-status') return json({ state: 'COMPLETED', result: searchParams.get('goal') })
+    if (pathname === '/analysis/turns') return json(searchParams.get('mode') === 'LEARNING'
+      ? [{ question: '一段问题\n\n第二段', answer: '第一段\n\n## 追问\n[00:15]', citations: 1, supportRate: 0 }]
+      : [])
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  const panel = workspace.sidebar.value
+  assert.equal(panel.reportText, reports[0].goal)
+  assert.equal(panel.analysisMode, 'LEARNING')
+  assert.equal(panel.turns.length, 1)
+  assert.equal(panel.turns[0].question, '一段问题\n\n第二段')
+  assert.deepEqual(panel.followUpMeta, [{ citations: 1, supportRate: 0 }])
+  assert.match(panel.content, /第二段/)
+  await workspace.openAgent(item, reports[1])
+  assert.equal(workspace.sidebar.value.content, reports[1].goal)
+  assert.equal(workspace.sidebar.value.analysisMode, 'GENERAL')
+  assert.equal(workspace.sidebar.value.playbackUrl, panel.playbackUrl)
+  assert.deepEqual(workspace.sidebar.value.turns, [])
+  assert.equal(localStorage.getItem('folio:goal:7'), reports[1].goal)
+  assert.equal(historyRequests, 1)
+})
+
+test('a delayed turns request cannot write to a different video', async () => {
+  const pending = deferred()
+  const started = deferred()
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/analysis-status')) return json({ state: 'COMPLETED', result: '正文' })
+    if (url.startsWith('/analysis/turns?id=7')) {
+      started.resolve()
+      return pending.promise
+    }
+    return json(null)
+  }
+  const workspace = setup()
+  const first = workspace.openAgent(item)
+  await started.promise
+  await workspace.openAgent({ id: 8, filename: 'other.mp4' })
+  pending.resolve(json([{ question: '过时的问题', answer: '旧回答' }]))
+  await first
+  assert.deepEqual(workspace.sidebar.value.turns, [])
+  assert.equal(workspace.sidebar.value.content, '正文')
+  assert.equal(workspace.sidebar.value.restoringTurns, false)
+})

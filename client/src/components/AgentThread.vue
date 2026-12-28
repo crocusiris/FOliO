@@ -45,6 +45,20 @@
       </template>
     </header>
 
+    <label v-if="isAi && !s.loading && !tool && s.reports.length" class="history">
+      <span>历史报告</span>
+      <select :value="reportIndex" :disabled="busy" @change="selectReport">
+        <option value="-1" disabled>选择报告</option>
+        <option v-for="(report, i) in s.reports" :key="i" :value="i">
+          {{ reportLabel(report) }}
+        </option>
+      </select>
+    </label>
+    <div v-if="ready && s.timeline?.incompleteBranches?.length" class="recovery">
+      <span>{{ missingLabels }}识别不完整</span>
+      <button class="btn btn-ghost" type="button" :disabled="busy" @click="ws.submitAgent()">补充解析</button>
+    </div>
+
     <div
       id="analysis-view"
       ref="scrollArea"
@@ -165,7 +179,8 @@
       </template>
 
       <div v-else class="follow-ups">
-        <p v-if="!followUps.length && !s.followUpLoading" class="muted">在下方输入问题，回答会附上可回看的原片时间戳。</p>
+        <p v-if="s.restoringTurns" class="muted">正在载入历史追问…</p>
+        <p v-else-if="!followUps.length && !s.followUpLoading" class="muted">在下方输入问题，回答会附上可回看的原片时间戳。</p>
         <article v-for="(turn, index) in followUps" :key="index" class="reply">
           <h3>{{ turn.question }}</h3>
           <div
@@ -174,7 +189,8 @@
             v-html="turn.html"
           ></div>
           <p v-if="turn.meta" class="muted">
-            <template v-if="turn.meta.citations">引用 {{ turn.meta.citations }} 处原片 · 检索证据支持率 {{ ws.formatPercent(turn.meta.supportRate) }}</template>
+            <template v-if="turn.meta.citations">引用 {{ turn.meta.citations }} 处原片 · 引用核验通过率 {{ ws.formatPercent(turn.meta.supportRate) }}
+              <span v-if="turn.meta.supportRate < 1" class="warning"> · 请结合原片核对未通过的引用</span></template>
             <template v-else>这条回答没有引用时间戳，请结合原片确认。</template>
           </p>
         </article>
@@ -218,13 +234,12 @@ const props = defineProps({
   activeSeconds: { type: Number, default: null }
 })
 const emit = defineEmits(['copy', 'back', 'seek'])
-const FOLLOW_UP_MARKER = '\n\n## 追问\n'
 const votes = [{ value: 1, label: '有帮助' }, { value: -1, label: '需要改进' }]
 const s = computed(() => props.ws.sidebar)
 const isAi = computed(() => s.value.type === 'ai')
 const composing = computed(() => isAi.value && !s.value.loading && s.value.mode === 'compose')
 const ready = computed(() => isAi.value && !s.value.loading && !composing.value)
-const busy = computed(() => s.value.followUpLoading || s.value.rerunLoading)
+const busy = computed(() => s.value.restoringTurns || s.value.followUpLoading || s.value.rerunLoading)
 const currentMode = computed(() => props.ws.analysisModes.find(mode => mode.value === s.value.analysisMode))
 const noteLabel = computed(() => ({
   REVIEW: '审查报告', CREATION: '创作方案', GENERAL: '分析报告'
@@ -251,14 +266,22 @@ const detailsButton = ref(null)
 const elapsedSeconds = ref(0)
 const elapsedLabel = computed(() => clock(elapsedSeconds.value))
 
-const parts = computed(() => (s.value.content || '').split(FOLLOW_UP_MARKER))
-const mainHtml = computed(() => renderMarkdown(parts.value[0]))
-const followUps = computed(() => parts.value.slice(1).map((part, index) => {
-  const split = part.indexOf('\n\n')
-  const question = split < 0 ? part : part.slice(0, split)
-  const answer = split < 0 ? '' : part.slice(split + 2)
-  return { question: question.trim(), html: renderMarkdown(answer), meta: s.value.followUpMeta[index] }
-}))
+const reportIndex = computed(() => !ready.value ? -1 : s.value.reports.findIndex(
+  report => report.mode === s.value.analysisMode && report.goal === s.value.goal))
+const missingLabels = computed(() => (s.value.timeline?.incompleteBranches || [])
+  .map(name => name === 'ASR' ? '语音' : '画面').join('和'))
+function reportLabel(report) {
+  const mode = props.ws.analysisModes.find(option => option.value === report.mode)?.title
+  return `${report.updatedAt?.slice(0, 10) || ''} · ${mode} · ${report.goal}`
+}
+function selectReport(event) {
+  const report = s.value.reports[Number(event.target.value)]
+  if (report) props.ws.openAgent(props.item, report)
+}
+const mainHtml = computed(() => renderMarkdown(s.value.reportText || s.value.content))
+const followUps = computed(() => s.value.turns.map(({ question, answer }, index) => ({
+  question, html: renderMarkdown(answer), meta: s.value.followUpMeta[index]
+})))
 
 watch([s, () => s.value.mediaId, () => s.value.type, () => s.value.mode, () => s.value.loading], () => {
   selectedTab.value = ''
@@ -394,6 +417,29 @@ defineExpose({ scrollToLatest, openDetails })
   gap: 6px;
   border-bottom: 1px solid #393c41;
 }
+.history, .recovery {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  color: var(--ink-3);
+  padding: 6px var(--gutter);
+  font-size: 13px;
+  border-bottom: 1px solid #393c41;
+}
+.history select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 5px;
+  height: 32px;
+  text-overflow: ellipsis;
+}
+.recovery { color: var(--warn); justify-content: space-between; }
+.recovery .btn { min-height: 30px; font-size: 13px; }
 .panel-head h2 { font-size: 16px; font-weight: 600; }
 .push { margin-left: auto; }
 .tabs { align-self: stretch; gap: 26px; }

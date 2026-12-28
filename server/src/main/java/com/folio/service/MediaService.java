@@ -160,6 +160,10 @@ public class MediaService {
                     "transcription:state:" + mediaId)));
         cleanupArtifact(mediaId, "checkpoints", () -> checkpointService.deleteMedia(mediaId));
         cleanupArtifact(mediaId, "telemetry", () -> telemetry.deleteTask(mediaId));
+        invalidateVectors(mediaId);
+    }
+
+    public void invalidateVectors(Long mediaId) {
         cleanupArtifact(mediaId, "vectors", () -> vectorStore.deleteMedia(mediaId));
     }
 

@@ -8,27 +8,25 @@ import com.folio.dto.TaskStage;
 import com.folio.dto.VideoContext;
 import com.folio.dto.VideoEvidenceHit;
 import com.folio.llm.LlmGateway;
+import com.folio.mapper.AnalysisHistoryMapper.Turn;
 import com.folio.utils.AnalysisTaskKeys;
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * 追问：在已有视频上下文上回答用户的后续问题。
  *
  * <p>快速路径：用追问原文做混合检索 → 把命中片段交给模型流式作答，要求每个论点标注 [mm:ss]
- * → 作答后核对引用的时间戳是否落在检索命中的片段里。
+ * → 作答后按引用时间点核验对应片段是否支持全部断言。
  * Function Calling 检索（{@link #retrieveEvidence}）供深度追问使用，首次分析仍走完整的
  * Planner / Executor / Critic 闭环（见 {@link AgentLoopService}）。
  */
@@ -36,20 +34,16 @@ import java.util.regex.Pattern;
 public class FollowUpService {
 
     private static final Logger log = LoggerFactory.getLogger(FollowUpService.class);
-    private static final String HISTORY_KEY_PREFIX = "followup:history:";
     private static final int HISTORY_MAX = 10;
-    private static final Duration HISTORY_TTL = Duration.ofDays(7);
     private static final int MAX_EVIDENCE_HITS = 6;
     private static final int MAX_PREVIOUS_RESULT_CHARS = 3_000;
-    /** 允许引用时间与命中片段边界有少量偏差：模型常把 02:05 写成 02:04。 */
-    private static final long CITATION_TOLERANCE_MS = 2_000;
     private static final Pattern CITATION = Pattern.compile("\\[(\\d+):(\\d{2})(?::(\\d{2}))?]");
 
     private static final String ANSWER_SYSTEM_PROMPT = """
             你是 FOliO 的视频学习助教，当前职责是“追问作答”。
             事实只依据下方“本次召回的视频证据片段”，不使用视频以外的知识补全事实。
             已有分析和此前追问仅用于理解问题背景，绝不能作为事实、引用或原话来源；其中可混淆的时间标识已清除。
-            每个事实论点后，只能复制对应当前片段逐条给出的起始时间标识，格式为 [mm:ss] 或 [h:mm:ss]，不得使用背景、结束时间或自行估算的时间。
+            每个事实论点独立成句并紧跟引用，优先使用原文。只能复制对应当前片段逐条给出的起始时间标识，格式为 [mm:ss] 或 [h:mm:ss]，不得使用背景、结束时间或自行估算的时间。
             原话或直接引语只能逐字摘自当前片段的 ASR；OCR 只是画面文字，绝不能当作口述或说话者原话。
             当前证据不足时，明确说明本次召回证据的限制，不要用背景或臆测补足。
             用简洁的中文 Markdown 作答，不要输出 JSON，不要复述或改写题目。
@@ -72,23 +66,25 @@ public class FollowUpService {
     private final AgentLoopService agentLoopService;
     private final LlmGateway llmGateway;
     private final AgentTelemetry telemetry;
-    private final StringRedisTemplate redisTemplate;
+    private final AnalysisHistoryService historyService;
     private final ObjectMapper objectMapper;
+    private final FollowUpCitationVerifier citationVerifier;
 
     public FollowUpService(AgentCheckpointService checkpointService,
                            LongVideoContextService longVideoContextService,
                            AgentLoopService agentLoopService,
                            LlmGateway llmGateway,
                            AgentTelemetry telemetry,
-                           StringRedisTemplate redisTemplate,
+                           AnalysisHistoryService historyService,
                            ObjectMapper objectMapper) {
         this.checkpointService = checkpointService;
         this.longVideoContextService = longVideoContextService;
         this.agentLoopService = agentLoopService;
         this.llmGateway = llmGateway;
         this.telemetry = telemetry;
-        this.redisTemplate = redisTemplate;
+        this.historyService = historyService;
         this.objectMapper = objectMapper;
+        this.citationVerifier = new FollowUpCitationVerifier(llmGateway, objectMapper);
     }
 
     public Answer answer(Long mediaId, String originalGoal, String question, AnalysisMode mode, Listener listener) {
@@ -115,12 +111,12 @@ public class FollowUpService {
 
                 String text = llmGateway.streamChat("FOLLOW_UP_ANSWER", ANSWER_SYSTEM_PROMPT,
                         answerPrompt(originalGoal, previous, history, hits, question), sink::onToken);
-                List<Citation> citations = checkCitations(text, hits);
+                List<Citation> citations = citationVerifier.verify(text, hits);
                 long supported = citations.stream().filter(Citation::supported).count();
                 double supportRate = citations.isEmpty() ? 0 : (double) supported / citations.size();
                 telemetry.increment(traceId, "followUpCitations", citations.size());
                 telemetry.increment(traceId, "followUpSupportedCitations", supported);
-                saveHistory(historyKey, mediaId, question, text);
+                saveHistory(historyKey, mediaId, new Turn(question, text, citations.size(), supportRate));
                 return new Answer(text, hits, citations, supportRate);
             });
         } finally {
@@ -173,46 +169,25 @@ public class FollowUpService {
         String scopedGoal = originalGoal == null || originalGoal.isBlank()
                 ? "__FOLLOW_UP_WITHOUT_ORIGINAL_GOAL__"
                 : originalGoal;
-        return HISTORY_KEY_PREFIX + mediaId + ":" + AnalysisTaskKeys.goalDigest(scopedGoal, mode);
+        return AnalysisTaskKeys.goalDigest(scopedGoal, mode);
     }
 
     public List<String> loadHistory(String key, Long mediaId) {
         try {
-            List<String> history = redisTemplate.opsForList().range(key, 0, HISTORY_MAX - 1);
-            return history == null ? List.of() : history;
+            return historyService.recent(mediaId, key, HISTORY_MAX).stream()
+                    .map(turn -> "问：" + turn.question() + "\n答：" + turn.answer()).toList();
         } catch (Exception e) {
             log.warn("读取追问历史失败 mediaId={}", mediaId, e);
             return List.of();
         }
     }
 
-    public void saveHistory(String key, Long mediaId, String question, String answer) {
+    public void saveHistory(String key, Long mediaId, Turn turn) {
         try {
-            redisTemplate.opsForList().rightPush(key, "问：" + question + "\n答：" + answer);
-            redisTemplate.opsForList().trim(key, -HISTORY_MAX, -1);
-            redisTemplate.expire(key, HISTORY_TTL);
+            historyService.append(mediaId, key, turn);
         } catch (Exception e) {
             log.warn("保存追问历史失败 mediaId={}", mediaId, e);
         }
-    }
-
-    static List<Citation> checkCitations(String text, List<VideoEvidenceHit> hits) {
-        Map<String, Citation> citations = new LinkedHashMap<>();
-        Matcher matcher = CITATION.matcher(text == null ? "" : text);
-        while (matcher.find()) {
-            long first = Long.parseLong(matcher.group(1));
-            long second = Long.parseLong(matcher.group(2));
-            long seconds = matcher.group(3) == null
-                    ? first * 60 + second
-                    : first * 3600 + second * 60 + Long.parseLong(matcher.group(3));
-            if (second >= 60 || (matcher.group(3) != null && Long.parseLong(matcher.group(3)) >= 60)) continue;
-            long timestampMs = seconds * 1000;
-            boolean supported = hits.stream().anyMatch(hit ->
-                    timestampMs >= hit.startMs() - CITATION_TOLERANCE_MS
-                            && timestampMs <= hit.endMs() + CITATION_TOLERANCE_MS);
-            citations.putIfAbsent(matcher.group(), new Citation(matcher.group(), timestampMs, supported));
-        }
-        return List.copyOf(citations.values());
     }
 
     private List<VideoEvidenceHit> directSearch(Long mediaId, VideoContext context, String question) {

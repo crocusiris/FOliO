@@ -116,7 +116,7 @@ class YtDlpUtilsTest {
         var resolver = new VideoLinkResolver() {
             @Override void checkPublic(String host) { }
         };
-        return new YtDlpUtils(script.toString(), dir.toString(), cookie, "chrome", resolver, new ObjectMapper());
+        return new YtDlpUtils(script.toString(), new VideoPlayback(dir.toString(), new ObjectMapper()), cookie, "chrome", resolver);
     }
 
     private Path tool(String name, String contents) throws IOException {

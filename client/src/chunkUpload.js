@@ -2,14 +2,13 @@ import { apiRequest } from './api.js'
 
 const CHUNK_SIZE = 5 * 1024 * 1024
 const UPLOAD_CONCURRENCY = 3
-const MAX_TOTAL_CHUNKS = 410
 const CHUNK_MAX_ATTEMPTS = 4
 const CHUNK_RETRY_BASE_MS = 800
 const CHUNK_RETRY_CEILING_MS = 8_000
 const SPEED_WINDOW_MS = 8_000
 const SPEED_MIN_SAMPLE_MS = 1_500
 
-export const MAX_UPLOAD_BYTES = MAX_TOTAL_CHUNKS * CHUNK_SIZE
+export const MAX_UPLOAD_BYTES = 2 * 1024 ** 3
 
 /** 用户主动取消上传时抛出，调用方据此区分“取消”与“失败”。 */
 export class UploadAbortedError extends Error {

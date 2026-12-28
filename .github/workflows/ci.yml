@@ -16,6 +16,7 @@ jobs:
         working-directory: .
         run: |
           bash -n scripts/dev-up.sh
+          python3 -B -m unittest discover -s scripts/video-eval -v
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example --profile app config --quiet
       - uses: actions/setup-java@v4

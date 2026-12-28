@@ -83,7 +83,22 @@ public class FfmpegUtils {
     }
 
     public void segmentAudioToWav(String videoPath, Path outputPattern, int segmentSeconds) throws Exception {
-        runCommand(buildAudioSegmentCommand(videoPath, outputPattern, segmentSeconds), null, DEFAULT_TIMEOUT);
+        try {
+            runCommand(buildAudioSegmentCommand(videoPath, outputPattern, segmentSeconds), null, DEFAULT_TIMEOUT);
+        } catch (IllegalStateException error) {
+            // A silent slide deck is valid. Confirm absence of audio before suppressing a failure.
+            Path binary = Path.of(ffmpegExecutable);
+            String probe = binary.resolveSibling(ffmpegExecutable.endsWith(".exe") ? "ffprobe.exe" : "ffprobe").toString();
+            var streams = new java.util.ArrayList<String>();
+            try {
+                runCommand(List.of(probe, "-v", "error", "-show_entries", "stream=codec_type",
+                        "-of", "csv=p=0", videoPath), streams::add, Duration.ofSeconds(30));
+            } catch (java.io.IOException | IllegalStateException probeError) {
+                error.addSuppressed(probeError);
+                throw error;
+            }
+            if (!streams.contains("video") || streams.contains("audio")) throw error;
+        }
     }
 
     public void extractKeyFrames(String videoPath, Path outputPattern, Consumer<String> lineConsumer) throws Exception {

@@ -22,7 +22,7 @@ import java.util.concurrent.Future;
 @Service
 public class VideoChunkingService {
 
-    private static final long CHUNK_MS = 5 * 60 * 1000L;
+    static final long CHUNK_MS = 5 * 60 * 1000L;
     private static final int MAX_CONCURRENCY = 3;
 
     private final VideoAgentModel agentModel;

@@ -20,6 +20,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class SegmentedTranscriptionServiceTest {
@@ -59,6 +60,17 @@ class SegmentedTranscriptionServiceTest {
     }
 
     @Test
+    void videoWithoutAudioDoesNotRequestSpeechRecovery() throws Exception {
+        AliyunAsrUtils asr = mock(AliyunAsrUtils.class);
+        Runnable partialFailure = mock(Runnable.class);
+        SegmentedTranscriptionService service = new SegmentedTranscriptionService(
+                asr, mock(FfmpegUtils.class), mock(AgentTelemetry.class));
+
+        assertThat(service.transcribe("silent.mp4", tempDir, "trace-silent", partialFailure)).isEmpty();
+        verifyNoInteractions(asr, partialFailure);
+    }
+
+    @Test
     void transcribeToleratesPartialFailureAndKeepsRootCauseWhenAllSegmentsFail() throws Exception {
         AliyunAsrUtils asr = mock(AliyunAsrUtils.class);
         FfmpegUtils ffmpeg = mock(FfmpegUtils.class);
@@ -77,9 +89,12 @@ class SegmentedTranscriptionServiceTest {
                 .thenReturn(List.of(new TimedText(0.0, 3.0, "恢复后的内容")));
 
         SegmentedTranscriptionService service = new SegmentedTranscriptionService(asr, ffmpeg, telemetry);
-        List<TranscriptSegment> partial = service.transcribe("/tmp/source.mp4", audioDir, "trace-partial");
+        Runnable partialFailure = mock(Runnable.class);
+        List<TranscriptSegment> partial = service.transcribe(
+                "/tmp/source.mp4", audioDir, "trace-partial", partialFailure);
 
         assertThat(partial).containsExactly(new TranscriptSegment(60_000L, 63_000L, "恢复后的内容"));
+        verify(partialFailure).run();
         verify(telemetry, times(1)).increment("trace-partial", "asrSegmentFailures", 1);
 
         when(asr.transcribeWithRetry(audioDir.resolve("audio_001.wav").toString())).thenThrow(badRequest);

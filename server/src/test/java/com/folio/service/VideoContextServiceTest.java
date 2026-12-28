@@ -1,5 +1,6 @@
 package com.folio.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.folio.dto.TranscriptSegment;
 import com.folio.dto.VideoContext;
 import com.folio.utils.FfmpegUtils;
@@ -18,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class VideoContextServiceTest {
@@ -70,7 +73,7 @@ class VideoContextServiceTest {
             localizedFileRef.set(local);
             return local;
         });
-        when(transcription.transcribe(anyString(), any(Path.class), eq("trace-1"))).thenAnswer(call -> {
+        when(transcription.transcribe(anyString(), any(Path.class), eq("trace-1"), any())).thenAnswer(call -> {
             String path = call.getArgument(0);
             asrInputRef.set(path);
             assertThat(Files.isRegularFile(Path.of(path))).isTrue();
@@ -125,7 +128,7 @@ class VideoContextServiceTest {
 
         when(minio.isManagedFile(localVideo.toString())).thenReturn(false);
         when(minio.internalReadableSource(localVideo.toString())).thenReturn(localVideo.toString());
-        when(transcription.transcribe(eq(localVideo.toString()), any(Path.class), eq("trace-local")))
+        when(transcription.transcribe(eq(localVideo.toString()), any(Path.class), eq("trace-local"), any()))
                 .thenReturn(List.of(new TranscriptSegment(0L, 4_000L, "本地视频语音")));
         doAnswer(call -> null).when(ffmpeg).extractKeyFrames(eq(localVideo.toString()), any(Path.class), any());
 
@@ -171,7 +174,7 @@ class VideoContextServiceTest {
         String videoPath = "/tmp/lecture.mp4";
         when(minio.isManagedFile(videoPath)).thenReturn(false);
         when(minio.internalReadableSource(videoPath)).thenReturn(videoPath);
-        when(transcription.transcribe(eq(videoPath), any(Path.class), eq("trace-conc"))).thenReturn(List.of());
+        when(transcription.transcribe(eq(videoPath), any(Path.class), eq("trace-conc"), any())).thenReturn(List.of());
 
         // 7 帧中第 4 帧与第 3 帧完全相同，应被去重后剩下 6 帧。
         int[] patterns = { 0, 1, 2, 2, 3, 4, 5 };
@@ -248,7 +251,7 @@ class VideoContextServiceTest {
         when(minio.isManagedFile(minioUrl)).thenReturn(true);
         when(minio.downloadManagedFile(eq(minioUrl), any(Path.class)))
                 .thenAnswer(call -> Files.writeString(((Path) call.getArgument(1)).resolve("source.mp4"), "bytes"));
-        when(transcription.transcribe(anyString(), any(Path.class), eq("trace-err"))).thenReturn(List.of());
+        when(transcription.transcribe(anyString(), any(Path.class), eq("trace-err"), any())).thenReturn(List.of());
         doAnswer(call -> {
             Path frameDir = ((Path) call.getArgument(1)).getParent();
             @SuppressWarnings("unchecked")
@@ -277,6 +280,7 @@ class VideoContextServiceTest {
 
         VideoContext context = service.build(minioUrl, "容错验证", "trace-err");
 
+        assertThat(context.incompleteBranches()).containsExactly(VideoContext.Branch.OCR);
         assertThat(context.segments())
                 .extracting(VideoContext.VideoSegment::startMs)
                 .containsExactly(10_000L, 30_000L);
@@ -288,6 +292,87 @@ class VideoContextServiceTest {
         verify(telemetry, times(3)).increment("trace-err", "ocrCalls", 1);
         verify(telemetry, times(1)).increment("trace-err", "ocrFrameFailures", 1);
         verify(telemetry, times(1)).increment("trace-err", "frameUploadFailures", 1);
+    }
+
+    @Test
+    void retriesOnlyIncompleteSpeechAndReassignsSavedFrameAtItsOriginalTime() throws Exception {
+        SegmentedTranscriptionService transcription = mock(SegmentedTranscriptionService.class);
+        OcrUtils ocr = mock(OcrUtils.class);
+        FfmpegUtils ffmpeg = mock(FfmpegUtils.class);
+        MinioUtils minio = mock(MinioUtils.class);
+        AgentTelemetry telemetry = mock(AgentTelemetry.class);
+        VideoContextService service = withOneSlide(transcription, ocr, ffmpeg, minio, telemetry);
+        when(transcription.transcribe(eq("video"), any(Path.class), anyString(), any()))
+                .thenAnswer(call -> {
+                    call.getArgument(3, Runnable.class).run();
+                    return List.of(new TranscriptSegment(0L, 8_000L, "部分识别"));
+                })
+                .thenThrow(new IllegalStateException("ASR offline"))
+                .thenReturn(List.of(new TranscriptSegment(0L, 3_000L, "第一句"),
+                        new TranscriptSegment(3_000L, 8_000L, "第二句")));
+
+        VideoContext saved = roundTrip(service.build("video", "总结", "initial"));
+        assertThat(saved.incompleteBranches()).containsExactly(VideoContext.Branch.ASR);
+        assertThat(saved.recoveryFrames()).containsExactly(new VideoContext.Picture(3_250L, "课件", "frame.jpg"));
+        VideoContext deferred = service.recover(saved, "总结", "retry");
+        assertThat(deferred).isEqualTo(saved);
+        verify(telemetry).increment("retry", "contextRecoveryDeferred", 1);
+
+        VideoContext complete = service.recover(deferred, "复习", "recovered");
+        assertThat(complete.userGoal()).isEqualTo("复习");
+        assertThat(complete.incompleteBranches()).isEmpty();
+        assertThat(complete.recoveryFrames()).isEmpty();
+        assertThat(complete.segments()).containsExactly(
+                new VideoContext.VideoSegment(0L, 3_000L, "第一句", List.of(), List.of()),
+                new VideoContext.VideoSegment(3_000L, 8_000L, "第二句", List.of("课件"), List.of("frame.jpg")));
+        verify(ffmpeg).extractKeyFrames(eq("video"), any(Path.class), any());
+        verify(ocr).recognize(any(File.class));
+        verify(minio).uploadLocalFile(any(File.class), anyString(), eq("evidence-frames"));
+    }
+
+    @Test
+    void independentRetriesAccumulateRecoveredBranches() throws Exception {
+        var speech = mock(SegmentedTranscriptionService.class);
+        var ocr = mock(OcrUtils.class);
+        var service = withOneSlide(speech, ocr, mock(FfmpegUtils.class),
+                mock(MinioUtils.class), mock(AgentTelemetry.class));
+        when(speech.transcribe(eq("video"), any(Path.class), anyString(), any()))
+                .thenThrow(new IllegalStateException("offline"))
+                .thenReturn(List.of(new TranscriptSegment(0L, 8_000L, "完整识别")));
+        var partial = new VideoContext("video", "总结", List.of(
+                new VideoContext.VideoSegment(0L, 8_000L, "部分识别", List.of(), List.of())),
+                List.of(14), Set.of(VideoContext.Branch.ASR, VideoContext.Branch.OCR), List.of());
+
+        var first = roundTrip(service.recover(partial, "总结", "retry"));
+        assertThat(first.incompleteBranches()).containsExactly(VideoContext.Branch.ASR);
+        assertThat(first.transcriptText()).isEqualTo("部分识别");
+        assertThat(first.recoveryFrames()).hasSize(1);
+
+        var second = service.recover(first, "总结", "retry2");
+        assertThat(second.incompleteBranches()).isEmpty();
+        assertThat(second.transcriptText()).isEqualTo("完整识别");
+        assertThat(second.segments().getFirst().ocrTexts()).containsExactly("课件");
+        verify(ocr).recognize(any(File.class));
+    }
+
+    @Test
+    void retriesOnlyMissingOcrAndKeepsSavedSpeechAndWaveform() throws Exception {
+        SegmentedTranscriptionService transcription = mock(SegmentedTranscriptionService.class);
+        OcrUtils ocr = mock(OcrUtils.class);
+        FfmpegUtils ffmpeg = mock(FfmpegUtils.class);
+        VideoContextService service = withOneSlide(transcription, ocr, ffmpeg,
+                mock(MinioUtils.class), mock(AgentTelemetry.class));
+        VideoContext saved = roundTrip(new VideoContext("video", "总结",
+                List.of(new VideoContext.VideoSegment(1_500L, 6_000L, "语音", List.of(), List.of())),
+                List.of(12, 83), Set.of(VideoContext.Branch.OCR), List.of()));
+
+        VideoContext complete = service.recover(saved, "总结", "retry");
+        assertThat(complete.incompleteBranches()).isEmpty();
+        assertThat(complete.waveform()).isEqualTo(saved.waveform());
+        assertThat(complete.segments()).containsExactly(
+                new VideoContext.VideoSegment(1_500L, 6_000L, "语音", List.of("课件"), List.of("frame.jpg")));
+        verifyNoInteractions(transcription);
+        verify(ocr).recognize(any(File.class));
     }
 
     @Test
@@ -313,7 +398,7 @@ class VideoContextServiceTest {
             workDirRef.set(workDir);
             return Files.writeString(workDir.resolve("source.mp4"), "video");
         });
-        when(transcription.transcribe(anyString(), any(Path.class), eq("trace-cancel"))).thenAnswer(call -> {
+        when(transcription.transcribe(anyString(), any(Path.class), eq("trace-cancel"), any())).thenAnswer(call -> {
             neverFinish.await();
             return List.of();
         });
@@ -376,6 +461,28 @@ class VideoContextServiceTest {
         verify(minio, times(1)).removeFile(uploadedFrameUrl);
         assertThat(Files.exists(workDirRef.get())).isFalse();
         verify(telemetry, never()).increment("trace-cancel", "ocrFrameFailures", 1);
+    }
+
+    private VideoContext roundTrip(VideoContext context) throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        return mapper.readValue(mapper.writeValueAsBytes(context), VideoContext.class);
+    }
+
+    private VideoContextService withOneSlide(SegmentedTranscriptionService transcription, OcrUtils ocr,
+                                              FfmpegUtils ffmpeg, MinioUtils minio, AgentTelemetry telemetry)
+            throws Exception {
+        when(minio.internalReadableSource("video")).thenReturn("video");
+        doAnswer(call -> {
+            Path frameDir = call.getArgument(1, Path.class).getParent();
+            writeDistinctFrame(frameDir.resolve("frame_000001.jpg"), 0);
+            Consumer<String> line = call.getArgument(2);
+            line.accept("[Parsed_showinfo_1] n:0 pts_time:3.250");
+            return null;
+        }).when(ffmpeg).extractKeyFrames(eq("video"), any(Path.class), any());
+        when(ocr.recognize(any(File.class))).thenReturn("课件");
+        when(minio.uploadLocalFile(any(File.class), anyString(), eq("evidence-frames"))).thenReturn("frame.jpg");
+        return new VideoContextService(transcription, ocr, minio,
+                newExecutor("ASR-", 1), newExecutor("OCR-", 1), newExecutor("OCR-Frame-", 1), ffmpeg, telemetry);
     }
 
     private ThreadPoolTaskExecutor newExecutor(String prefix, int size) {

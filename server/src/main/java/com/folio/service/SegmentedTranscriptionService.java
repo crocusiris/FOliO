@@ -41,6 +41,11 @@ public class SegmentedTranscriptionService {
     }
 
     public List<TranscriptSegment> transcribe(String videoPath, Path audioDir, String traceId) throws Exception {
+        return transcribe(videoPath, audioDir, traceId, () -> {});
+    }
+
+    List<TranscriptSegment> transcribe(String videoPath, Path audioDir, String traceId,
+                                       Runnable onPartialFailure) throws Exception {
         Files.createDirectories(audioDir);
         Path outputPattern = audioDir.resolve("audio_%03d.wav");
         ffmpegUtils.segmentAudioToWav(videoPath, outputPattern, SEGMENT_SECONDS);
@@ -78,6 +83,7 @@ public class SegmentedTranscriptionService {
             // 于是参数错误也会被当成抖动反复重试整条 ASR+LLM 流水线。
             throw new IllegalStateException("所有 ASR 分片均处理失败", lastSegmentError);
         }
+        if (failedSegments > 0) onPartialFailure.run();
         return result;
     }
 

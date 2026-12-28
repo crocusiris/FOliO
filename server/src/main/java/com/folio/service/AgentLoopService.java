@@ -75,7 +75,13 @@ public class AgentLoopService {
      */
     public AgentState run(Long mediaId, VideoContext context, ModeProfile profile) {
         validateContext(context);
-        return executeWithinBudget(() -> runWithinBudget(mediaId, context, profile));
+        return executeWithinBudget(() -> runWithinBudget(mediaId, mediaId, context, profile));
+    }
+
+    /** 深度追问复用原片检索，追问记录单独保存，不建立主报告检查点。 */
+    public AgentState runFollowUp(Long mediaId, VideoContext context, ModeProfile profile) {
+        validateContext(context);
+        return executeWithinBudget(() -> runWithinBudget(mediaId, null, context, profile));
     }
 
     /**
@@ -94,10 +100,15 @@ public class AgentLoopService {
         }
     }
 
-    private AgentState runWithinBudget(Long mediaId, VideoContext context, ModeProfile profile) {
+    private AgentState runWithinBudget(Long sourceId, Long mediaId, VideoContext context, ModeProfile profile) {
         long runStartedNanos = System.nanoTime();
         AgentState savedState = mediaId == null ? null
                 : checkpointService.loadCriticState(mediaId, context.userGoal(), modeOf(profile));
+        if (savedState != null && !savedState.incompleteBranches().equals(context.incompleteBranches())) {
+            // A recovered branch changes the evidence even if the old draft passed the Critic.
+            checkpointService.discardExecution(mediaId, context.userGoal(), modeOf(profile));
+            savedState = null;
+        }
         boolean terminalCheckpoint = savedState != null && savedState.result() != null
                 && savedState.critique() != null
                 && (savedState.round() >= maxRounds || savedState.critique().passed());
@@ -114,7 +125,8 @@ public class AgentLoopService {
                     savedState.goal(), savedState.plan(), savedState.result(), savedState.critique(), 0);
         }
 
-        VideoContext relevantContext = longVideoContextService.selectRelevant(mediaId, context);
+        VideoContext relevantContext = longVideoContextService.selectRelevant(sourceId, context);
+        checkBudget(runStartedNanos, "视频分块与选材");
         AgentState.AgentPlan plan = resolvePlan(mediaId, relevantContext, savedState, profile);
         checkBudget(runStartedNanos, "Planner");
         if (mediaId != null) {
@@ -127,7 +139,7 @@ public class AgentLoopService {
                 : savedState;
         if (state.critique() != null && !state.critique().passed()) {
             relevantContext = contextForRetry(
-                    mediaId, context, relevantContext, state.critique(), profile);
+                    sourceId, mediaId, context, relevantContext, state.critique(), profile);
             plan = revisePlanForRetry(mediaId, relevantContext, plan, state.critique(), profile);
         }
 
@@ -138,7 +150,7 @@ public class AgentLoopService {
             state = critiqueRound(mediaId, relevantContext, plan, state.result(), state.round(), profile);
             if (!state.critique().passed() && state.round() < maxRounds) {
                 relevantContext = contextForRetry(
-                        mediaId, context, relevantContext, state.critique(), profile);
+                        sourceId, mediaId, context, relevantContext, state.critique(), profile);
                 plan = revisePlanForRetry(mediaId, relevantContext, plan, state.critique(), profile);
             }
         }
@@ -150,11 +162,12 @@ public class AgentLoopService {
             if (state.critique().passed()) break;
             if (round < maxRounds) {
                 relevantContext = contextForRetry(
-                        mediaId, context, relevantContext, state.critique(), profile);
+                        sourceId, mediaId, context, relevantContext, state.critique(), profile);
                 plan = revisePlanForRetry(mediaId, relevantContext, plan, state.critique(), profile);
             }
         }
         validateResult(state.result(), profile);
+        state = state.withIncompleteBranches(context);
         if (mediaId != null) checkpointService.saveResult(mediaId, state, modeOf(profile));
         return state;
     }
@@ -205,7 +218,8 @@ public class AgentLoopService {
         publishStage(mediaId, context.userGoal(), modeOf(profile),
                 "Executor 正在按计划生成结构化产物", TaskStage.EXECUTOR_STARTED);
         AnalysisResult result = agentModel.execute(context, plan, previousCritique, executeInstruction(profile));
-        AgentState draft = new AgentState(context.userGoal(), plan, result, null, round);
+        result = WholeVideoOverview.withRecap(context, result);
+        AgentState draft = new AgentState(context.userGoal(), plan, result, null, round, context.incompleteBranches());
         if (mediaId != null) {
             checkpointService.saveExecutionState(mediaId, draft, modeOf(profile));
             publishStage(mediaId, context.userGoal(), modeOf(profile),
@@ -229,7 +243,7 @@ public class AgentLoopService {
         critique = enforceEvidenceBounds(context, result, critique);
         telemetry.criticRound(critique.passed());
 
-        AgentState state = new AgentState(context.userGoal(), plan, result, critique, round);
+        AgentState state = new AgentState(context.userGoal(), plan, result, critique, round, context.incompleteBranches());
         if (mediaId != null) {
             checkpointService.saveCriticState(mediaId, state, modeOf(profile));
             String message;
@@ -386,7 +400,7 @@ public class AgentLoopService {
                 critique.requiredTimestamps());
     }
 
-    private VideoContext contextForRetry(Long mediaId,
+    private VideoContext contextForRetry(Long sourceId, Long mediaId,
                                          VideoContext fullContext,
                                          VideoContext selectedContext,
                                          AgentState.CriticResult critique,
@@ -397,7 +411,7 @@ public class AgentLoopService {
         }
         telemetry.incrementCurrent("criticEvidenceRefreshes", 1);
         VideoContext refined = longVideoContextService.refineForCritique(
-                mediaId, fullContext, selectedContext, critique);
+                sourceId, fullContext, selectedContext, critique);
         publishStage(mediaId, fullContext.userGoal(), modeOf(profile),
                 "已按 Critic 反馈补充定向证据", TaskStage.EVIDENCE_REFRESHED);
         return refined;

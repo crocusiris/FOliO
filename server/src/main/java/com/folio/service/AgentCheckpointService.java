@@ -109,9 +109,20 @@ public class AgentCheckpointService {
     }
 
     public void saveContext(Long mediaId, VideoContext context) {
-        VideoContext reusableContext = new VideoContext(context.source(), "", context.segments(), context.waveform());
+        VideoContext reusableContext = context.withGoal("");
         checkpointRepository.write(mediaId, mediaCheckpoint("context"), mediaCheckpoint("stage"),
                 checkpointKey(mediaId), "context", TaskStage.CONTEXT_COMPLETED, reusableContext);
+    }
+
+    @Transactional
+    public void replaceRecoveredContext(Long mediaId, VideoContext context) {
+        checkpointRepository.delete(mediaId, mediaCheckpoint("chunks"), checkpointKey(mediaId));
+        saveContext(mediaId, context);
+    }
+
+    public void discardExecution(Long id, String goal, AnalysisMode mode) {
+        // Preserve the last report and the user's plan until the replacement is ready.
+        checkpointRepository.delete(id, goalCheckpoint(goal, mode, "criticState"), goalKey(id, goal, mode));
     }
 
     public void saveChunks(Long mediaId, List<VideoChunk> chunks) {
@@ -124,7 +135,7 @@ public class AgentCheckpointService {
     }
 
     public void saveResult(Long mediaId, AgentState state, AnalysisMode mode) {
-        TaskStage stage = state.critique() != null && state.critique().passed()
+        TaskStage stage = state.incompleteBranches().isEmpty() && state.critique() != null && state.critique().passed()
                 ? TaskStage.ANALYSIS_COMPLETED : TaskStage.ANALYSIS_COMPLETED_WITH_WARNINGS;
         String key = goalKey(mediaId, state.goal(), mode);
         checkpointRepository.write(mediaId, goalCheckpoint(state.goal(), mode, "result"),

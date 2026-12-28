@@ -10,6 +10,7 @@ import com.folio.dto.RouteDecision;
 import com.folio.dto.RouteRequest;
 import com.folio.dto.TaskStatus;
 import com.folio.dto.TaskEvent;
+import com.folio.dto.VideoContext;
 import com.folio.dto.VideoEvidenceHit;
 import com.folio.entity.MediaFile;
 import com.folio.exception.BusinessException;
@@ -45,6 +46,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -121,7 +123,8 @@ public class AnalysisController {
         String normalizedGoal = normalizeText(goal, "分析目标");
         AnalysisMode analysisMode = AnalysisMode.fromRequest(mode);
         MediaFile mediaFile = mediaService.requireOwnedMedia(id, userId);
-        if (checkpointService.loadResult(id, normalizedGoal, analysisMode) != null) {
+        AgentState existing = checkpointService.loadResult(id, normalizedGoal, analysisMode);
+        if (existing != null && existing.incompleteBranches().isEmpty()) {
             // 已有可复用结果，是“已完成”而非“已受理”，用 200 与异步受理区分开。
             return ResponseEntity.ok(Result.ok());
         }
@@ -259,7 +262,8 @@ public class AnalysisController {
                 id, normalizeText(goal, "分析目标"), AnalysisMode.fromRequest(mode)));
     }
 
-    public record Timeline(List<Integer> waveform, List<AnalysisResult.Evidence> evidence) {}
+    public record Timeline(List<Integer> waveform, List<AnalysisResult.Evidence> evidence,
+                           Set<VideoContext.Branch> incompleteBranches) {}
 
     @GetMapping("/timeline")
     public Result<Timeline> timeline(
@@ -272,7 +276,8 @@ public class AnalysisController {
         var context = checkpointService.loadContext(id);
         return Result.ok(new Timeline(
                 context == null ? List.of() : context.waveform(),
-                state == null || state.result() == null ? List.of() : state.result().evidence()));
+                state == null || state.result() == null ? List.of() : state.result().evidence(),
+                state == null ? Set.of() : state.incompleteBranches()));
     }
 
     @GetMapping("/analysis-status")

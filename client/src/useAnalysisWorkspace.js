@@ -56,6 +56,9 @@ function createReportState() {
     followUpLoading: false,
     followUpStreaming: false,
     followUpMeta: [],
+    turns: [],
+    reportText: '',
+    restoringTurns: false,
     evidenceQuery: '',
     evidenceLoading: false,
     evidenceResults: [],
@@ -78,6 +81,7 @@ function createSidebarState() {
     mode: 'compose',
     title: '',
     mediaId: null,
+    reports: [],
     goal: DEFAULT_GOAL,
     analysisMode: 'GENERAL',
     playbackUrl: '',
@@ -185,7 +189,8 @@ export function useAnalysisWorkspace({
     id,
     goal,
     includeEvaluation,
-    analysisMode = sidebar.value.analysisMode || 'GENERAL'
+    analysisMode = sidebar.value.analysisMode || 'GENERAL',
+    refreshHistory = true
   ) => {
     // 后台提交仍需接通 SSE，但不得递增当前报告的请求版本，导致正在载入的时间线被丢弃。
     if (!sidebar.value.visible || sidebar.value.mode !== 'result' || (!includeEvaluation && !sidebar.value.loading)
@@ -199,16 +204,32 @@ export function useAnalysisWorkspace({
     ]
     if (includeEvaluation) requests.push(
       apiRequest(`/analysis/agent-evaluation?${params}`),
-      apiRequest(`/analysis/timeline?${params}`)
+      apiRequest(`/analysis/timeline?${params}`),
+      apiRequest(`/analysis/turns?${params}`)
     )
+    if (includeEvaluation && refreshHistory) requests.push(apiRequest(`/analysis/history?id=${id}`))
 
+    if (includeEvaluation) sidebar.value.restoringTurns = true
     const settled = await Promise.allSettled(requests)
-    const [plan, trace, evaluation, timeline] = await Promise.all(settled.map(readSettledJson))
+    const [plan, trace, evaluation, timeline, turns, reports] = await Promise.all(settled.map(readSettledJson))
     if (!isCurrent() || version !== metadataRequestVersion
       || !isCurrentWorkspace(id, 'ai', goal, analysisMode)) return
     if (plan && !sidebar.value.editingPlan) sidebar.value.plan = plan
     if (trace) sidebar.value.trace = trace
-    if (includeEvaluation) sidebar.value.timeline = timeline
+    if (includeEvaluation) {
+      const panel = sidebar.value
+      panel.restoringTurns = false
+      panel.timeline = timeline
+      if (Array.isArray(reports)) panel.reports = reports
+      if (Array.isArray(turns) && !panel.followUpLoading && !panel.turns.length) {
+        panel.reportText = panel.content
+        panel.turns = turns.map(({ question, answer }) => ({ question, answer }))
+        panel.followUpMeta = turns.map(({ citations, supportRate }) =>
+          citations == null ? null : { citations, supportRate })
+        panel.content += turns.map(({ question, answer }) =>
+          `${FOLLOW_UP_MARKER}${question}\n\n${answer}`).join('')
+      }
+    }
     if (includeEvaluation && evaluation) sidebar.value.evaluation = evaluation
   }
 
@@ -296,14 +317,14 @@ export function useAnalysisWorkspace({
     })
   }
 
-  // Follow-up turns only exist in this browser. Keep a completed report while the
-  // same video shows its transcript, without snapshotting the live playback URL.
+  // 切换文字稿时保留报告和未发送的草稿，播放地址仍可独立刷新。
   const returnToAnalysis = item => {
     const panel = sidebar.value
     if (!savedAnalysis || panel.type !== 'text' || panel.mediaId !== item.id) return openAgent(item)
     workspaceVersion += 1
     Object.assign(panel, savedAnalysis, { type: 'ai', visible: true })
     savedAnalysis = null
+    panel.restoringTurns = false
     if (!demoMode && !panel.timeline) return refreshAgentMeta(item.id, panel.goal, true, panel.analysisMode)
   }
 
@@ -418,22 +439,27 @@ export function useAnalysisWorkspace({
     }
   }
 
-  const openAgent = async item => {
+  const openAgent = async (item, selectedReport = null) => {
     savedAnalysis = null
     abortFollowUp()
     workspaceVersion += 1
     const historyVersion = ++historyRequestVersion
     const isCurrent = captureWorkspace()
     evidenceRequestVersion += 1
-    const goal = demoMode
+    let goal = demoMode
       ? (item.id === DEMO_ITEM.id ? DEMO_PLAN.understoodGoal : '整理遍历顺序与实现方法')
-      : loadGoalDraft(item.id)
+      : selectedReport?.goal || loadGoalDraft(item.id)
     // 恢复上次使用的模式,与 goal 一起构成任务身份;缺省为通用模式。
-    const analysisMode = demoMode ? 'LEARNING' : loadModeDraft(item.id)
+    let analysisMode = demoMode ? 'LEARNING' : selectedReport?.mode || loadModeDraft(item.id)
+    const prior = sidebar.value
+    const switching = selectedReport && prior.mediaId === item.id
+    const draftExists = !demoMode && readMigratedDraft(goalDraftKey(item.id), legacyGoalDraftKey(item.id), '')
     sidebar.value = {
       ...createSidebarState(),
       visible: true,
       title: `Video Agent · ${item.filename}`,
+      playbackUrl: switching ? prior.playbackUrl : '',
+      reports: switching ? prior.reports : [],
       mediaId: item.id,
       goal,
       analysisMode
@@ -443,8 +469,24 @@ export function useAnalysisWorkspace({
       return
     }
 
-    loadPlayback(item.id)
+    if (!sidebar.value.playbackUrl) loadPlayback(item.id)
     try {
+      if (switching) {
+        saveGoalDraft(item.id, goal)
+        saveModeDraft(item.id, analysisMode)
+      } else {
+        // A new browser has no local goal/mode. The server's latest report is its starting point.
+        const [outcome] = await Promise.allSettled([apiRequest(`/analysis/history?id=${item.id}`)])
+        const reports = await readSettledJson(outcome)
+        if (!isCurrent() || historyVersion !== historyRequestVersion || sidebar.value.goal !== goal
+          || sidebar.value.analysisMode !== analysisMode) return
+        if (Array.isArray(reports)) sidebar.value.reports = reports
+        if (!draftExists && sidebar.value.reports.length) {
+          const latest = sidebar.value.reports[0]
+          goal = sidebar.value.goal = latest.goal
+          analysisMode = sidebar.value.analysisMode = latest.mode
+        }
+      }
       const params = new URLSearchParams({ id: String(item.id), goal, mode: sidebar.value.analysisMode || 'GENERAL' })
       const response = await apiRequest(`/analysis/analysis-status?${params}`)
       if (!response.ok) {
@@ -460,7 +502,7 @@ export function useAnalysisWorkspace({
         sidebar.value.mode = 'result'
         sidebar.value.content = status.result || ''
         sidebar.value.loading = false
-        await refreshAgentMeta(item.id, goal, true, analysisMode)
+        await refreshAgentMeta(item.id, goal, true, analysisMode, false)
       } else if (status.state === 'QUEUED' || status.state === 'PROCESSING') {
         sidebar.value.mode = 'result'
         sidebar.value.loading = true
@@ -647,7 +689,7 @@ export function useAnalysisWorkspace({
   const submitFollowUp = async () => {
     const isCurrent = captureWorkspace()
     const question = sidebar.value.followUp.trim()
-    if (!question || sidebar.value.followUpLoading || sidebar.value.loading || sidebar.value.rerunLoading) return
+    if (!question || sidebar.value.restoringTurns || sidebar.value.followUpLoading || sidebar.value.loading || sidebar.value.rerunLoading) return
 
     const mediaId = sidebar.value.mediaId
     const goal = sidebar.value.goal
@@ -655,7 +697,8 @@ export function useAnalysisWorkspace({
     const isMine = () => isCurrent() && isCurrentWorkspace(mediaId, 'ai', goal, analysisMode)
     const base = sidebar.value.content
     const prefix = `${FOLLOW_UP_MARKER}${question}\n\n`
-    const turnIndex = base.split(FOLLOW_UP_MARKER).length - 1
+    const turnIndex = sidebar.value.turns.length
+    if (!turnIndex) sidebar.value.reportText = base
     let answer = ''
     let meta = null
 
@@ -672,10 +715,12 @@ export function useAnalysisWorkspace({
       if (!answer) {
         sidebar.value.followUp = ''
         sidebar.value.followUpStreaming = true
+        sidebar.value.turns.push({ question, answer: '' })
         sidebar.value.content = base + prefix
         onAnswerAppended()
       }
       answer += text
+      sidebar.value.turns[turnIndex].answer = answer
       sidebar.value.content = base + prefix + answer
     }
 
@@ -701,6 +746,7 @@ export function useAnalysisWorkspace({
     } catch (error) {
       if (controller.signal.aborted || error?.name === 'AbortError' || !isMine()) return
       sidebar.value.content = base
+      sidebar.value.turns.splice(turnIndex)
       if (!sidebar.value.followUp) sidebar.value.followUp = question
       showMessage(error.message || '追问失败，请稍后重试', true)
     } finally {

@@ -15,7 +15,6 @@ import java.util.Map;
 @Service
 public class LongVideoContextService {
 
-    private static final long CHUNK_MS = 5 * 60 * 1000L;
     private static final int MAX_CONTEXT_CHARS = 24_000;
 
     private final AgentTelemetry telemetry;
@@ -38,15 +37,35 @@ public class LongVideoContextService {
     }
 
     public VideoContext selectRelevant(Long mediaId, VideoContext context) {
+        return selectRelevant(mediaId, context, WholeVideoOverview.requested(context));
+    }
+
+    private VideoContext selectRelevant(Long mediaId, VideoContext context, boolean overview) {
         if (context.segments().isEmpty()
-                || context.segments().get(context.segments().size() - 1).endMs() <= CHUNK_MS) {
+                || context.segments().stream().allMatch(s -> s.endMs() <= VideoChunkingService.CHUNK_MS)) {
             return withinBudget(context, context.segments());
         }
 
         List<VideoChunk> chunks = resolveChunks(mediaId, context.segments());
+        if (overview) {
+            telemetry.incrementCurrent("retrievalChunks", chunks.size());
+            return overview(context, chunks, List.of(), List.of());
+        }
         List<VideoContext.VideoSegment> selectedSegments =
                 retrievalService.retrieve(mediaId, context.userGoal(), chunks);
         return withinBudget(context, selectedSegments);
+    }
+
+    private VideoContext overview(VideoContext context, List<VideoChunk> chunks, List<Long> requiredTimes,
+                                  List<VideoContext.VideoSegment> matches) {
+        var selection = WholeVideoOverview.select(chunks, MAX_CONTEXT_CHARS, requiredTimes, matches);
+        telemetry.valueCurrent("overviewChunks", selection.availableChunks());
+        telemetry.valueCurrent("overviewSelectedChunks", selection.selectedChunks());
+        telemetry.valueCurrent("overviewCoverage", selection.availableChunks() == 0 ? 0
+                : (double) selection.selectedChunks() / selection.availableChunks());
+        telemetry.incrementCurrent("contextSegmentsDropped", context.segments().size() - selection.segments().size());
+        telemetry.valueCurrent("contextChars", selection.segments().stream().mapToInt(WholeVideoOverview::length).sum());
+        return context.withSegments(selection.segments());
     }
 
     public List<VideoEvidenceHit> searchEvidence(Long mediaId, VideoContext context) {
@@ -61,6 +80,13 @@ public class LongVideoContextService {
                                           AgentState.CriticResult critique) {
         Map<String, VideoContext.VideoSegment> segments = new LinkedHashMap<>();
         List<Long> requiredTimestamps = critique == null ? List.of() : critique.requiredTimestamps();
+        if (WholeVideoOverview.requested(fullContext)) {
+            List<VideoChunk> chunks = resolveChunks(mediaId, fullContext.segments());
+            List<VideoContext.VideoSegment> matches = retrievalService.retrieve(
+                    mediaId, critiqueQuery(fullContext.userGoal(), critique), chunks);
+            // Critic 指定的证据优先，但仍为其他章节预留名额。
+            return overview(fullContext, chunks, requiredTimestamps, matches);
+        }
         fullContext.segments().stream()
                 .filter(segment -> requiredTimestamps.stream().anyMatch(timestamp ->
                         nearSegment(timestamp, segment)))
@@ -68,7 +94,7 @@ public class LongVideoContextService {
 
         String critiqueQuery = critiqueQuery(fullContext.userGoal(), critique);
         VideoContext retryContext = selectRelevant(mediaId,
-                new VideoContext(fullContext.source(), critiqueQuery, fullContext.segments()));
+                fullContext.withGoal(critiqueQuery), false);
         retryContext.segments().forEach(segment -> segments.putIfAbsent(segmentKey(segment), segment));
         selectedContext.segments().forEach(segment -> segments.putIfAbsent(segmentKey(segment), segment));
         return withinBudget(fullContext, new ArrayList<>(segments.values()));
@@ -92,16 +118,17 @@ public class LongVideoContextService {
         List<VideoContext.VideoSegment> selected = new ArrayList<>();
         int usedChars = 0;
         for (VideoContext.VideoSegment segment : candidates) {
-            int segmentChars = segment.transcript().length()
-                    + segment.ocrTexts().stream().mapToInt(String::length).sum();
-            if (!selected.isEmpty() && usedChars + segmentChars > MAX_CONTEXT_CHARS) continue;
-            selected.add(segment);
-            usedChars += segmentChars;
+            int remaining = MAX_CONTEXT_CHARS - usedChars;
+            if (remaining == 0) break;
+            if (!selected.isEmpty() && WholeVideoOverview.length(segment) > remaining) continue;
+            VideoContext.VideoSegment kept = WholeVideoOverview.limit(segment, remaining);
+            selected.add(kept);
+            usedChars += WholeVideoOverview.length(kept);
         }
         telemetry.incrementCurrent("contextSegmentsDropped", candidates.size() - selected.size());
         telemetry.valueCurrent("contextChars", usedChars);
         selected.sort(Comparator.comparingLong(VideoContext.VideoSegment::startMs));
-        return new VideoContext(context.source(), context.userGoal(), selected);
+        return context.withSegments(selected);
     }
 
     private boolean nearSegment(long timestamp, VideoContext.VideoSegment segment) {
@@ -114,8 +141,14 @@ public class LongVideoContextService {
                                            List<VideoContext.VideoSegment> segments) {
         List<VideoChunk> chunks = mediaId == null ? null : checkpointService.loadChunks(mediaId);
         if (chunks != null && !chunks.isEmpty()) {
-            telemetry.incrementCurrent("chunkCheckpointHits", 1);
-            return chunks;
+            // ASR/OCR 补跑后，同一 mediaId 的上下文可能变更。不能让旧分块覆盖新增原文。
+            List<VideoContext.VideoSegment> ordered = segments.stream()
+                    .sorted(Comparator.comparingLong(VideoContext.VideoSegment::startMs)).toList();
+            if (chunks.stream().flatMap(chunk -> chunk.rawSegments().stream()).toList().equals(ordered)) {
+                telemetry.incrementCurrent("chunkCheckpointHits", 1);
+                return chunks;
+            }
+            telemetry.incrementCurrent("staleChunkCheckpoints", 1);
         }
 
         chunks = chunkingService.build(segments);

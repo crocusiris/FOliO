@@ -5,6 +5,7 @@ import com.folio.entity.MediaFile;
 import com.folio.mapper.MediaFileMapper;
 import com.folio.utils.MinioUtils;
 import com.folio.utils.VideoDownload;
+import com.folio.utils.VideoPlayback;
 import com.folio.utils.YtDlpUtils;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
@@ -30,7 +31,8 @@ class MediaIngestServiceTest {
     private final MediaService media = new MediaService(mapper, mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS),
             minio, new ObjectMapper(), null, null, null, null);
     private final YtDlpUtils downloader = mock(YtDlpUtils.class);
-    private final MediaIngestService ingest = new MediaIngestService(minio, downloader, media);
+    private final VideoPlayback playback = mock(VideoPlayback.class);
+    private final MediaIngestService ingest = new MediaIngestService(minio, downloader, media, playback);
 
     @Test void storesDownloadedTitleOwnerAndHashAndReleasesTheDownload() throws Exception {
         var download = fixture();
@@ -47,11 +49,31 @@ class MediaIngestServiceTest {
 
     @Test void directMultipartUploadsOnlyOpenTheInputOnce() throws Exception {
         consumeObject();
+        var prepared = mock(VideoDownload.class);
+        when(playback.prepareUpload(any(), eq("lesson.MP4"))).thenAnswer(call -> {
+            when(prepared.video()).thenReturn(call.getArgument(0, Path.class));
+            return prepared;
+        });
+        when(prepared.filename()).thenReturn("lesson.MP4");
         var input = spy(new MockMultipartFile("file", "dir/lesson.MP4", "video/mp4", "abc".getBytes()));
         var file = ingest.ingestFile(input, 7L);
         assertEquals("lesson.MP4", file.getFilename());
         assertEquals("900150983cd24fb0d6963f7d28e17f72", file.getContentHash());
         verify(input, times(1)).getInputStream();
+        verify(prepared).close();
+        assertFalse(Files.exists(prepared.video()));
+    }
+
+    @Test void convertedVideoDeterminesStoredTitleTypeBytesAndFingerprint() throws Exception {
+        var prepared = fixture();
+        consumeObject();
+        when(playback.prepareUpload(any(), eq("课程.avi"))).thenReturn(prepared);
+        var input = new MockMultipartFile("file", "课程.avi", "video/x-msvideo", "avi-payload".getBytes());
+        var file = ingest.ingestFile(input, 7L);
+        assertEquals("课程.mp4", file.getFilename());
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", file.getContentHash());
+        verify(prepared).close();
+        verify(downloader, never()).downloadVideo(any());
     }
 
     @Test void storageFailureDoesNotInsertMediaOrLeakTheDownload() throws Exception {

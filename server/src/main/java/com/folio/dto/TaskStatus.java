@@ -20,10 +20,11 @@ public record TaskStatus(State state, String result, String message) {
 
     public static TaskStatus completed(AgentState agentState) {
         String markdown = agentState.result().toMarkdown();
-        if (agentState.critique() != null && agentState.critique().passed()) {
-            return completed(markdown);
+        String warning = agentState.incompleteBranches().isEmpty() ? "" : "部分语音或画面识别未完成，可重新提交以补充解析。";
+        if (agentState.critique() == null || !agentState.critique().passed()) {
+            warning += "分析已完成，但部分结论未通过 Critic 校验，请结合时间戳证据人工核验。";
         }
-        String warning = "分析已完成，但部分结论未通过 Critic 校验，请结合时间戳证据人工核验。";
+        if (warning.isEmpty()) return completed(markdown);
         return new TaskStatus(State.COMPLETED, "> **结果提示：** " + warning + "\n\n" + markdown, warning);
     }
 }

@@ -12,6 +12,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -44,6 +45,33 @@ class AiServicePersistenceTest {
     }
 
     @Test
+    void recoveredReportCannotReuseAnUnmarkedLegacyDraft() {
+        var mapper = mock(MediaFileMapper.class);
+        var media = new MediaFile();
+        media.setId(7L);
+        when(mapper.selectById(7L)).thenReturn(media);
+        var checkpoints = mock(AgentCheckpointService.class);
+        var loop = mock(AgentLoopService.class);
+        var service = new AiService(mapper, mock(VideoContextService.class),
+                mock(LongVideoContextService.class), loop, checkpoints, mock(AgentTelemetry.class),
+                mock(MediaService.class), mock(TaskEventService.class), mock(RedissonClient.class),
+                mock(StringRedisTemplate.class), mock(ModeRegistry.class), mock(FollowUpService.class), new ObjectMapper());
+        var recovered = new VideoContext("source", "goal", List.of(
+                new VideoContext.VideoSegment(0, 1000, "new speech", List.of(), List.of())));
+        var result = new AnalysisResult("summary", List.of("done"), List.of(), List.of(), List.of());
+        when(checkpoints.loadResult(7L, "goal", AnalysisMode.GENERAL)).thenReturn(
+                new AgentState("goal", null, result, null, 1, Set.of(VideoContext.Branch.ASR)));
+        when(checkpoints.loadContext(7L)).thenReturn(recovered);
+        when(loop.run(eq(7L), eq(recovered), any())).thenReturn(new AgentState("goal", null, result, null, 1));
+
+        service.asyncAnalyze(7L, "goal");
+
+        var order = inOrder(checkpoints, loop);
+        order.verify(checkpoints).discardExecution(7L, "goal", AnalysisMode.GENERAL);
+        order.verify(loop).run(eq(7L), eq(recovered), any());
+    }
+
+    @Test
     void savesSummarySeparatelyAndOnlyFillsMissingTranscript() {
         MediaFileMapper mapper = mock(MediaFileMapper.class);
         AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
@@ -69,7 +97,7 @@ class AiServicePersistenceTest {
 
         ArgumentCaptor<MediaFile> summary = ArgumentCaptor.forClass(MediaFile.class);
         verify(mapper).updateById(summary.capture());
-        assertEquals(result.result().toMarkdown(), summary.getValue().getAiSummary());
+        assertEquals(TaskStatus.completed(result).result(), summary.getValue().getAiSummary());
         assertNull(summary.getValue().getTranscriptText());
         assertNull(summary.getValue().getFilename());
         ArgumentCaptor<MediaFile> transcript = ArgumentCaptor.forClass(MediaFile.class);

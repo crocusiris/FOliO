@@ -82,7 +82,7 @@ export function useMediaUpload({
       if (eta) detail.push(`剩余约 ${eta}`)
     }
     progress.value = {
-      label: merging ? '分片已全部送达，正在服务端合并' : '正在上传',
+      label: merging ? '正在合并并检查播放兼容性，部分视频需要转码' : '正在上传',
       filename: file.value?.name || progress.value.filename,
       percent: state.percent,
       detail: detail.join(' · '),

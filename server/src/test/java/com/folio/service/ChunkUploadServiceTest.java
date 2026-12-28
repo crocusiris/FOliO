@@ -1,7 +1,11 @@
 package com.folio.service;
 
+import com.folio.common.ErrorCode;
 import com.folio.entity.MediaFile;
+import com.folio.exception.BusinessException;
 import com.folio.utils.MinioUtils;
+import com.folio.utils.VideoDownload;
+import com.folio.utils.VideoPlayback;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
@@ -12,8 +16,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.mock.web.MockMultipartFile;
 
-import java.io.File;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +41,8 @@ class ChunkUploadServiceTest {
     private final RedissonClient redisson = mock(RedissonClient.class);
     private final Map<String, String> receipts = new HashMap<>();
     private final MediaFile media = new MediaFile();
+    private final VideoPlayback playback = mock(VideoPlayback.class);
+    private final VideoDownload prepared = mock(VideoDownload.class);
     private ChunkUploadService service;
 
     @BeforeEach
@@ -66,13 +74,23 @@ class ChunkUploadServiceTest {
             call.getArgument(1, OutputStream.class).write(new byte[]{1, 2, 3});
             return null;
         }).when(minio).copyObjectTo(anyString(), any(OutputStream.class));
-        when(minio.uploadLocalFile(any(File.class), eq("sample.mp4")))
-                .thenReturn("http://localhost:9000/media/sample.mp4");
+        when(playback.prepareUpload(any(Path.class), eq("sample.mp4"))).thenAnswer(call -> {
+            Path merged = call.getArgument(0);
+            assertArrayEquals(new byte[]{1, 2, 3, 1, 2, 3}, Files.readAllBytes(merged));
+            when(prepared.video()).thenReturn(merged);
+            return prepared;
+        });
+        when(prepared.filename()).thenReturn("sample.mp4");
+        when(minio.uploadObject(endsWith(".mp4"), any(), eq(6L), eq("video/mp4"))).thenAnswer(call -> {
+            assertEquals(6, call.getArgument(1, InputStream.class).readAllBytes().length);
+            return "http://localhost:9000/media/sample.mp4";
+        });
         media.setId(42L);
         media.setUserId(7L);
         when(mediaService.saveUploadedMedia(anyString(), anyString(), eq(7L), anyString())).thenReturn(media);
         when(mediaService.requireOwnedMedia(42L, 7L)).thenReturn(media);
-        service = new ChunkUploadService(redis, redisson, minio, mediaService);
+        service = new ChunkUploadService(redis, redisson, minio, mediaService,
+                new MediaIngestService(minio, null, mediaService, playback));
     }
 
     @Test
@@ -82,6 +100,9 @@ class ChunkUploadServiceTest {
         assertSame(media, service.complete(UPLOAD_ID, 7L));
 
         verify(mediaService, times(1)).saveUploadedMedia(anyString(), anyString(), eq(7L), anyString());
+        verify(playback, times(1)).prepareUpload(any(), eq("sample.mp4"));
+        verify(prepared).close();
+        assertFalse(Files.exists(prepared.video()));
         verify(redis).expire(KEY, 1, TimeUnit.DAYS);
         verify(redis).expire(KEY + ":parts", 1, TimeUnit.DAYS);
         verify(minio).removeObject("chunk-uploads/" + UPLOAD_ID + "/part-0");
@@ -93,9 +114,28 @@ class ChunkUploadServiceTest {
         service.complete(UPLOAD_ID, 7L);
         MockMultipartFile chunk = new MockMultipartFile("file", new byte[]{1, 2, 3});
         service.uploadChunk(UPLOAD_ID, 0, 2, chunk, 7L);
-        verify(minio, never()).uploadObject(anyString(), any(), anyLong(), anyString());
+        verify(minio, never()).uploadObject(startsWith("chunk-uploads/"), any(), anyLong(), anyString());
         assertThrows(SecurityException.class, () -> service.uploadedChunks(UPLOAD_ID, 8L));
         assertThrows(SecurityException.class, () -> service.uploadChunk(UPLOAD_ID, 0, 2, chunk, 8L));
+    }
+
+    @Test
+    void failedConversionKeepsBothPartsForRetryAndDoesNotWriteAReceipt() throws Exception {
+        doThrow(new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, "ffmpeg 不可用"))
+                .when(playback).prepareUpload(any(), anyString());
+        assertThrows(BusinessException.class, () -> service.complete(UPLOAD_ID, 7L));
+        verify(minio, never()).removeObject(anyString());
+        verify(mediaService, never()).saveUploadedMedia(any(), any(), any(), any());
+        assertTrue(receipts.isEmpty());
+        assertEquals(Set.of(0, 1), service.uploadedChunks(UPLOAD_ID, 7L));
+
+        doAnswer(call -> {
+            when(prepared.video()).thenReturn(call.getArgument(0, Path.class));
+            return prepared;
+        }).when(playback).prepareUpload(any(), anyString());
+        assertSame(media, service.complete(UPLOAD_ID, 7L));
+        assertSame(media, service.complete(UPLOAD_ID, 7L));
+        verify(mediaService).saveUploadedMedia(anyString(), anyString(), eq(7L), anyString());
     }
 
     @Test

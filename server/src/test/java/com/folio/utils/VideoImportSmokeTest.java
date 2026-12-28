@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -43,6 +44,62 @@ class VideoImportSmokeTest {
         assertFalse(Files.exists(output.getParent()));
     }
 
+    @ParameterizedTest
+    @CsvSource({"avi,mpeg4,libmp3lame", "mkv,libx264,pcm_s16le", "mp4,mpeg4,aac",
+            "mov,libx264,aac", "MP4,libx264,aac"})
+    void normalizesLocalUploadsWithoutReencodingCompatibleTracks(String ext, String video, String audio)
+            throws Exception {
+        Path source = dir.resolve("lecture." + ext);
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10", "-f", "lavfi",
+                "-i", "sine=frequency=440", "-t", "1", "-threads", "2", "-c:v", video,
+                "-c:a", audio, source.toString());
+        VideoPlayback playback = new VideoPlayback("", new ObjectMapper());
+        Path workDir;
+        try (var result = playback.prepareUpload(source, source.getFileName().toString())) {
+            workDir = result.path("");
+            Path output = result.video();
+            if (ext.equals("MP4")) {
+                assertEquals(source, output);
+                assertEquals("lecture.MP4", result.filename());
+            } else {
+                assertNotEquals(source, output);
+                assertEquals("lecture.mp4", result.filename());
+            }
+            String codecs = run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
+                    "-of", "csv=p=0", output.toString());
+            assertEquals(List.of("h264", "aac"), codecs.lines().toList());
+            if (video.equals("libx264")) assertTrackCopied(source, output, "0:v:0", "h264");
+            if (audio.equals("aac")) assertTrackCopied(source, output, "0:a:0", "adts");
+            run("ffmpeg", "-v", "error", "-xerror", "-i", output.toString(), "-f", "null", "-");
+        }
+        assertTrue(Files.exists(source));
+        assertFalse(Files.exists(workDir));
+    }
+
+    private void assertTrackCopied(Path source, Path output, String track, String format) throws Exception {
+        Path before = dir.resolve("before." + format);
+        Path after = dir.resolve("after." + format);
+        run("ffmpeg", "-v", "error", "-i", source.toString(), "-map", track, "-c", "copy",
+                "-f", format, before.toString());
+        run("ffmpeg", "-v", "error", "-i", output.toString(), "-map", track, "-c", "copy",
+                "-f", format, after.toString());
+        assertEquals(-1L, Files.mismatch(before, after), "Compatible track changed: " + track);
+    }
+
+    @Test void preservesSilentVideoWhileRemuxingALocalMkv() throws Exception {
+        Path source = dir.resolve("slides.mkv");
+        run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10", "-t", "1",
+                "-threads", "2", "-c:v", "libx264", source.toString());
+        var playback = new VideoPlayback("", new ObjectMapper());
+        try (var result = playback.prepareUpload(source, "slides.mkv")) {
+            assertEquals("slides.mp4", result.filename());
+            String streams = run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name",
+                    "-of", "csv=p=0", result.video().toString());
+            assertEquals(List.of("h264"), streams.lines().toList());
+            assertTrackCopied(source, result.video(), "0:v:0", "h264");
+        }
+    }
+
     @Test
     void mergesSeparateVideoAndAudioWithTheRealDownloader() throws Exception {
         Path video = dir.resolve("video.mp4"), audio = dir.resolve("audio.m4a");
@@ -65,7 +122,7 @@ class VideoImportSmokeTest {
         var resolver = new VideoLinkResolver() {
             @Override void checkPublic(String host) { assertEquals("www.bilibili.com", host); }
         };
-        var downloader = new YtDlpUtils(script.toString(), "", "", "", resolver, new ObjectMapper());
+        var downloader = new YtDlpUtils(script.toString(), new VideoPlayback("", new ObjectMapper()), "", "", resolver);
         try (var result = downloader.downloadVideo("【课程】https://m.bilibili.com/video/av12?p=2&t=42")) {
             assertEquals("课程 第一章.mp4", result.filename());
             assertEquals("source.mp4", result.video().getFileName().toString());
@@ -82,6 +139,10 @@ class VideoImportSmokeTest {
         var error = assertThrows(BusinessException.class, () -> downloader(file).downloadVideo("https://8.8.8.8/lecture"));
         assertEquals(ErrorCode.UNPROCESSABLE, error.errorCode());
         assertTrue(error.getMessage().contains("有效的视频"));
+        var playback = new VideoPlayback("", new ObjectMapper());
+        var localError = assertThrows(BusinessException.class,
+                () -> playback.prepareUpload(file, "lecture.mp4"));
+        assertEquals(ErrorCode.UNPROCESSABLE, localError.errorCode());
     }
 
     private YtDlpUtils downloader(Path fixture) throws IOException {
@@ -92,7 +153,7 @@ class VideoImportSmokeTest {
                 exec yt-dlp --enable-file-urls "${@:1:$#-1}" "%s"
                 """.formatted(fixture.toUri()));
         assertTrue(script.toFile().setExecutable(true));
-        return new YtDlpUtils(script.toString(), "", "", "", new VideoLinkResolver(), new ObjectMapper());
+        return new YtDlpUtils(script.toString(), new VideoPlayback("", new ObjectMapper()), "", "", new VideoLinkResolver());
     }
 
     private static String run(String... command) throws Exception {

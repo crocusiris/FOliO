@@ -24,6 +24,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 
 @RestController
 @RequestMapping("/media")
@@ -72,26 +73,32 @@ public class MediaController {
     }
 
     @PostMapping("/complete-upload")
-    public Result<MediaSummary> completeUpload(
+    public DeferredResult<Result<MediaSummary>> completeUpload(
             @RequestParam String uploadId,
-            @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) throws Exception {
-        return Result.ok(MediaSummary.from(chunkUploadService.complete(uploadId, userId)));
+            @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+        return submitImport(() -> chunkUploadService.complete(uploadId, userId));
     }
 
     @PostMapping("/upload")
-    public Result<MediaSummary> upload(@RequestParam("file") MultipartFile file,
-                                       @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) throws Exception {
-        return Result.ok(MediaSummary.from(mediaIngestService.ingestFile(file, userId)));
+    public DeferredResult<Result<MediaSummary>> upload(
+            @RequestParam("file") MultipartFile file,
+            @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+        return submitImport(() -> mediaIngestService.ingestFile(file, userId));
     }
 
     @PostMapping("/upload-url")
     public DeferredResult<Result<MediaSummary>> uploadUrl(
             @RequestParam("url") String url,
             @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+        return submitImport(() -> mediaIngestService.ingestUrl(url, userId));
+    }
+
+    // 本地上传也可能需要转码，三种导入方式共享并发上限与超时取消逻辑。
+    private DeferredResult<Result<MediaSummary>> submitImport(Callable<MediaFile> action) {
         DeferredResult<Result<MediaSummary>> task = new DeferredResult<>(Duration.ofMinutes(35).toMillis());
         var worker = importExecutor.submit(() -> {
             try {
-                task.setResult(Result.ok(MediaSummary.from(mediaIngestService.ingestUrl(url, userId))));
+                task.setResult(Result.ok(MediaSummary.from(action.call())));
             } catch (Exception e) {
                 task.setErrorResult(e);
             }

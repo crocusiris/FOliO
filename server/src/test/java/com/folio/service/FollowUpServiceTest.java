@@ -7,7 +7,6 @@ import com.folio.dto.VideoContext;
 import com.folio.dto.VideoEvidenceHit;
 import com.folio.llm.LlmGateway;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,29 +29,6 @@ class FollowUpServiceTest {
     private final VideoEvidenceHit stackHit = new VideoEvidenceHit(
             522_000, 582_000, "ASR+OCR", "迭代遍历使用显式栈",
             "迭代版本用一个栈把右子树先存起来", List.of("前序遍历：根节点、左子树、右子树"));
-
-    @Test
-    void citationsInsideRetrievedSegmentsAreSupported() {
-        List<FollowUpService.Citation> citations = FollowUpService.checkCitations(
-                "先压右子树 [08:42]，再处理左子树 [08:41]。根节点最先访问 [00:15]。重复引用 [08:42]。", List.of(stackHit));
-
-        assertThat(citations).extracting(FollowUpService.Citation::label)
-                .containsExactly("[08:42]", "[08:41]", "[00:15]");
-        assertThat(citations).extracting(FollowUpService.Citation::supported)
-                .containsExactly(true, true, false);
-    }
-
-    @Test
-    void hourStampsAndInvalidSecondsAreHandled() {
-        VideoEvidenceHit lateHit = new VideoEvidenceHit(3_720_000, 3_780_000, "ASR", "", "", List.of());
-
-        assertThat(FollowUpService.checkCitations("[1:02:30] 和 [02:75]", List.of(lateHit)))
-                .singleElement()
-                .satisfies(citation -> {
-                    assertThat(citation.timestampMs()).isEqualTo(3_750_000);
-                    assertThat(citation.supported()).isTrue();
-                });
-    }
 
     @Test
     void answerPromptUsesBackgroundOnlyForContextAndCurrentEvidenceForCitations() {
@@ -92,12 +68,12 @@ class FollowUpServiceTest {
         when(longContext.searchEvidence(eq(7L), any())).thenReturn(List.of(stackHit));
         when(gateway.streamChat(eq("FOLLOW_UP_ANSWER"), anyString(), anyString(), any())).thenAnswer(call -> {
             Consumer<String> onToken = call.getArgument(3);
-            onToken.accept("用显式栈 ");
+            onToken.accept("迭代版本用一个栈把右子树先存起来 ");
             onToken.accept("[08:42]");
-            return "用显式栈 [08:42]";
+            return "迭代版本用一个栈把右子树先存起来 [08:42]";
         });
         FollowUpService service = new FollowUpService(checkpoints, longContext, agentLoop, gateway,
-                mock(AgentTelemetry.class), mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS), new ObjectMapper());
+                mock(AgentTelemetry.class), mock(AnalysisHistoryService.class), new ObjectMapper());
         List<String> tokens = new ArrayList<>();
         List<List<VideoEvidenceHit>> evidence = new ArrayList<>();
 
@@ -115,9 +91,16 @@ class FollowUpServiceTest {
                 });
 
         assertThat(evidence).containsExactly(List.of(stackHit));
-        assertThat(tokens).containsExactly("用显式栈 ", "[08:42]");
+        assertThat(tokens).containsExactly("迭代版本用一个栈把右子树先存起来 ", "[08:42]");
         assertThat(answer.supportRate()).isEqualTo(1.0);
         assertThat(answer.citations()).hasSize(1);
+        verify(gateway, never()).chat(anyString(), anyString());
+
+        when(gateway.streamChat(eq("FOLLOW_UP_ANSWER"), anyString(), anyString(), any())).thenReturn(
+                "迭代版本用一个栈把右子树先存起来 [08:42]。本视频讲解火星的公转周期 [08:44]。");
+        FollowUpService.Answer mixed = service.answer(7L, null, "本视频讲什么？", AnalysisMode.GENERAL, null);
+        assertThat(mixed.citations()).extracting(FollowUpService.Citation::supported).containsExactly(true, false);
+        assertThat(mixed.supportRate()).isEqualTo(0.5);
         // 快速路径不走 Function Calling，避免每次工具调用再触发一次检索规划。
         verify(gateway, never()).chatWithTools(anyString(), anyString(), anyString(), any(), any(), anyInt());
     }
