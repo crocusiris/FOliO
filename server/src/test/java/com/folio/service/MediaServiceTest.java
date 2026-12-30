@@ -1,5 +1,8 @@
 package com.folio.service;
 
+import com.folio.dto.TimedTranscript;
+import com.folio.dto.TranscriptSegment;
+import com.folio.dto.VideoContext;
 import com.folio.entity.MediaFile;
 import com.folio.mapper.MediaFileMapper;
 import com.folio.utils.MinioUtils;
@@ -11,6 +14,7 @@ import org.springframework.data.redis.core.ValueOperations;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -18,6 +22,65 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class MediaServiceTest {
+    @Test
+    void onlyCompatibleSpeechCanSupplyTimingForAnExistingTranscript() {
+        AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
+        MediaService service = new MediaService(mock(MediaFileMapper.class), mock(StringRedisTemplate.class),
+                mock(MinioUtils.class), new ObjectMapper(), checkpoints, mock(AgentTelemetry.class),
+                mock(QdrantVectorStore.class), mock(VideoContextService.class));
+        MediaFile media = new MediaFile();
+        media.setId(7L);
+        media.setTranscriptText("旧版纯文本");
+        assertTrue(service.findTranscript(media).isEmpty());
+        var context = new VideoContext("private-url", "goal", List.of(
+                new VideoContext.VideoSegment(0, 110, "", List.of("OCR"), List.of("frame.png")),
+                new VideoContext.VideoSegment(2500, 3530, "原声", List.of("页面"), List.of())),
+                List.of(), Set.of(VideoContext.Branch.OCR), List.of());
+        when(checkpoints.loadContext(7L)).thenReturn(context);
+        assertTrue(service.findTranscript(media).isEmpty());
+        media.setTranscriptText("原声");
+        assertEquals(new TimedTranscript(List.of(new TranscriptSegment(2500, 3530, "原声")), false),
+                service.findTranscript(media).orElseThrow());
+
+        var standalone = new TimedTranscript(List.of(new TranscriptSegment(340, 1350, "原声")), false);
+        when(checkpoints.loadTranscript(7L)).thenReturn(standalone);
+        assertEquals(standalone, service.findTranscript(media).orElseThrow());
+        media.setTranscriptText("另一个版本");
+        assertTrue(service.findTranscript(media).isEmpty());
+    }
+
+    @Test
+    void partialTranscriptsSurviveUntilCompleteAnalysisWithoutOverwritingIt() {
+        MediaFileMapper mapper = mock(MediaFileMapper.class);
+        AgentCheckpointService checkpoints = mock(AgentCheckpointService.class);
+        MediaService service = new MediaService(mapper, mock(StringRedisTemplate.class), mock(MinioUtils.class),
+                new ObjectMapper(), checkpoints, mock(AgentTelemetry.class),
+                mock(QdrantVectorStore.class), mock(VideoContextService.class));
+        var partial = new TimedTranscript(List.of(new TranscriptSegment(2510, 3530, "部分语音")), true);
+        MediaFile media = new MediaFile();
+        media.setId(7L);
+        when(mapper.selectOne(any())).thenReturn(media);
+        assertTrue(service.saveTranscript(7L, partial));
+        verify(checkpoints).saveTranscript(7L, partial);
+        when(checkpoints.loadTranscript(7L)).thenReturn(partial);
+        assertEquals(partial, service.findTranscript(media).orElseThrow());
+        assertThrows(IllegalStateException.class, () -> service.saveTranscript(7L, partial));
+        assertThrows(IllegalStateException.class, () -> service.saveTranscript(7L, TimedTranscript.EMPTY));
+
+        media.setTranscriptText("完整语音");
+        var context = new VideoContext("video", "", List.of(
+                new VideoContext.VideoSegment(230, 3530, "完整语音", List.of(), List.of())));
+        when(checkpoints.loadContext(7L)).thenReturn(context);
+        assertEquals(context.transcript(), service.findTranscript(media).orElseThrow());
+        assertThrows(IllegalStateException.class, () -> service.saveTranscript(7L, partial));
+        verify(mapper, never()).updateById(any(MediaFile.class));
+
+        when(mapper.selectOne(any())).thenReturn(null);
+        assertFalse(service.saveTranscript(7L, partial));
+        assertFalse(service.saveTranscript(7L, context.transcript()));
+        verify(checkpoints, times(1)).saveTranscript(any(), any());
+    }
+
     @Test
     void deletionAttemptsIndependentCleanupAndInvalidatesListAfterFailures() {
         MediaFileMapper mapper = mock(MediaFileMapper.class);

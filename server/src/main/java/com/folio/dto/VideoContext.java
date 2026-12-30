@@ -58,10 +58,14 @@ public record VideoContext(
         }
     }
 
+    public TimedTranscript transcript() {
+        return new TimedTranscript(segments.stream()
+                .filter(segment -> !segment.transcript().isBlank())
+                .map(segment -> new TranscriptSegment(segment.startMs(), segment.endMs(), segment.transcript()))
+                .toList(), incompleteBranches.contains(Branch.ASR));
+    }
+
     public String transcriptText() {
-        return segments.stream()
-                .map(VideoSegment::transcript)
-                .filter(text -> !text.isBlank())
-                .collect(java.util.stream.Collectors.joining("\n"));
+        return transcript().text();
     }
 }

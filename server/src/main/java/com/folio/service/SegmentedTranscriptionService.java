@@ -1,5 +1,6 @@
 package com.folio.service;
 
+import com.folio.dto.TimedTranscript;
 import com.folio.dto.TranscriptSegment;
 import com.folio.utils.AliyunAsrUtils;
 import com.folio.utils.AliyunAsrUtils.TimedText;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 public class SegmentedTranscriptionService {
@@ -104,13 +106,13 @@ public class SegmentedTranscriptionService {
         return placed;
     }
 
-    public String transcribeToText(String videoPath) {
+    public TimedTranscript transcribe(String videoPath) {
         Path workDir = Path.of(System.getProperty("java.io.tmpdir"), "transcription-" + UUID.randomUUID());
         try {
-            return transcribe(videoPath, workDir, null).stream()
-                    .map(TranscriptSegment::text)
-                    .filter(text -> !text.isBlank())
-                    .collect(java.util.stream.Collectors.joining("\n"));
+            AtomicBoolean incomplete = new AtomicBoolean();
+            var segments = transcribe(videoPath, workDir, null, () -> incomplete.set(true));
+            segments.sort(Comparator.comparingLong(TranscriptSegment::startMs));
+            return new TimedTranscript(segments, incomplete.get());
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IllegalStateException("视频转写失败", e);

@@ -3,7 +3,7 @@
     <header>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h12v5H3ZM9 15h12v5H9ZM4 12v6h2"/></svg>
       <strong>时间线</strong>
-      <span class="count">{{ clips.length }} 条引用</span>
+      <span class="count">{{ segments.length ? segments.length + ' 段语音' : clips.length + ' 条引用' }}</span>
       <div class="zoom">
         <button type="button" aria-label="缩小时间线" :disabled="!duration || !zoom" @click="zoom--">−</button>
         <input v-model.number="zoom" aria-label="时间线缩放" type="range" min="0" max="4" :disabled="!duration" :aria-valuetext="scale + ' 倍'" />
@@ -13,7 +13,7 @@
 
     <div class="tracks">
       <div class="labels">
-        <span><svg viewBox="0 0 24 24"><path d="M3 4h7v6H3zm11 0h7v6h-7zM3 14h7v6H3zm11 0h7v6h-7z"/></svg>{{ chapters.length ? '章节' : '片段' }}</span>
+        <span><svg viewBox="0 0 24 24"><path d="M3 4h7v6H3zm11 0h7v6h-7zM3 14h7v6H3zm11 0h7v6h-7z"/></svg>{{ chapters.length ? '章节' : showSpeech ? '语音' : '片段' }}</span>
         <span><svg viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>{{ wave.length ? '音轨' : '进度' }}</span>
       </div>
       <div ref="viewport" class="viewport">
@@ -21,7 +21,17 @@
           <div class="ruler" aria-hidden="true">
             <span v-for="(tick, i) in ticks" :key="i" :style="{ left: (duration ? tick / duration : i) * 100 + '%' }">{{ duration ? clock(tick) : '--:--' }}</span>
           </div>
-          <div class="regions">
+          <div v-if="showSpeech" class="regions speech">
+            <button
+              v-for="region in speechRegions" :key="region.startMs" type="button"
+              :title="clock(region.startMs / 1000) + ' ' + region.text"
+              :aria-label="clock(region.startMs / 1000) + ' ' + region.text"
+              :aria-current="time * 1000 >= region.startMs && time * 1000 < region.endMs ? 'time' : undefined"
+              :style="{ left: speechPercent(region.startMs), width: speechPercent(region.endMs - region.startMs) }"
+              @click="emit('seek', region.startMs / 1000)"
+            ><span>{{ region.text }}</span></button>
+          </div>
+          <div v-else class="regions">
             <button
               v-for="(region, index) in regions" :key="region.seconds"
               type="button" :title="clock(region.seconds) + ' ' + region.title"
@@ -58,11 +68,13 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { clock, cueRegions, rulerTicks, waveformPath } from '../timeline.js'
+import { groupSpeech } from '../transcript.js'
 
 const props = defineProps({
   time: { type: Number, required: true },
   duration: { type: Number, required: true },
   clips: { type: Array, required: true },
+  segments: { type: Array, default: () => [] },
   wave: { type: Array, default: () => [] },
   chapters: { type: Array, default: () => [] }
 })
@@ -74,6 +86,9 @@ const dragging = ref(false)
 const scale = computed(() => 2 ** zoom.value)
 const width = ref(0)
 const regions = computed(() => cueRegions(props.chapters.length ? props.chapters : props.clips, props.duration))
+const showSpeech = computed(() => props.duration > 0 && !regions.value.length && props.segments.length > 0)
+const speechRegions = computed(() => groupSpeech(props.segments, props.duration, width.value))
+const speechPercent = ms => (ms / 1000 / props.duration * 100) + '%'
 const percent = computed(() => (props.duration ? Math.min(100, props.time / props.duration * 100) : 0) + '%')
 const path = computed(() => waveformPath(props.wave, 0, 1, width.value))
 const ticks = computed(() => rulerTicks(props.duration, width.value))
@@ -157,6 +172,8 @@ header svg, .labels svg { width: 17px; height: 17px; stroke-width: 1.65; fill: n
 .ruler span:first-child { transform: none; }
 .ruler span:last-child { transform: translateX(-100%); }
 .regions { display: flex; background: var(--surface-elevated); border-radius: 4px; overflow: hidden; }
+.speech { position: relative; }
+.speech button { position: absolute; inset-block: 0; overflow: hidden; }
 .regions button { min-width: 0; border-radius: 4px; background: #38414c; box-shadow: inset -2px 0 #17191c; text-align: left; color: var(--ink); }
 .regions span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; display: block; padding: 0 10px; line-height: 32px; }
 .regions [aria-current] { background: #434f30; color: #e0f8b3; }

@@ -6,6 +6,7 @@ import com.folio.dto.AnalysisMode;
 import com.folio.dto.TaskEvent;
 import com.folio.dto.TaskStatus;
 import com.folio.dto.TaskStage;
+import com.folio.dto.TimedTranscript;
 import com.folio.entity.MediaFile;
 import com.folio.exception.BusinessException;
 import com.folio.service.AudioExportService;
@@ -81,6 +82,14 @@ public class MediaProcessingController {
         return Result.ok(transcriptionTaskService.status(mediaFile));
     }
 
+    @GetMapping("/transcript")
+    public Result<TimedTranscript> transcript(
+            @RequestParam Long id,
+            @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
+        MediaFile media = mediaService.requireOwnedMedia(id, userId);
+        return Result.ok(mediaService.findTranscript(media).orElse(TimedTranscript.EMPTY));
+    }
+
     @GetMapping(value = "/transcription-events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter transcriptionEvents(
             @RequestParam Long id,
@@ -91,7 +100,7 @@ public class MediaProcessingController {
                 TaskEventService.TRANSCRIPTION,
                 "",
                 AnalysisMode.GENERAL,
-                () -> TaskEvent.of(transcriptionTaskService.status(mediaService.requireOwnedMedia(id, userId)),
+                () -> TaskEvent.of(transcriptionTaskService.eventStatus(mediaService.requireOwnedMedia(id, userId)),
                         TaskStage.TRANSCRIPTION));
     }
 

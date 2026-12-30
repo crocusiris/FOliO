@@ -1,5 +1,6 @@
 package com.folio.service;
 
+import com.folio.dto.TimedTranscript;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Files;
@@ -14,16 +15,12 @@ public class VideoTranscriptionService {
         this.transcriptionService = transcriptionService;
     }
 
-    public String transcribe(String videoPath) {
-        return processVideoToText(videoPath);
-    }
-
-    private String processVideoToText(String inputPath) {
+    public TimedTranscript transcribe(String inputPath) {
         if (inputPath == null || inputPath.isBlank()) throw new IllegalArgumentException("视频路径为空");
         if (!inputPath.startsWith("http") && !Files.isRegularFile(Path.of(inputPath))) {
             throw new IllegalArgumentException("视频文件不存在");
         }
 
-        return transcriptionService.transcribeToText(inputPath);
+        return transcriptionService.transcribe(inputPath);
     }
 }

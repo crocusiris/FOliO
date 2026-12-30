@@ -148,7 +148,7 @@ public class VideoContextService {
             Future<BranchResult<TranscriptSegment>> transcriptFuture = runAsr
                     ? submitBranch(asrExecutor, branchesFinished, () -> transcriptionService.transcribe(
                             readableVideoPath, workDir.resolve("audio"), traceId, () -> partialSpeech.set(true)))
-                    : CompletableFuture.completedFuture(BranchResult.success(savedTranscript(previous)));
+                    : CompletableFuture.completedFuture(BranchResult.success(previous.transcript().segments()));
             Future<BranchResult<Picture>> frameFuture = runOcr
                     ? submitBranch(ocrExecutor, branchesFinished, () -> extractKeyFrames(
                             readableVideoPath, videoPath, workDir.resolve("frames"), traceId,
@@ -227,13 +227,6 @@ public class VideoContextService {
                 });
     }
 
-    private static List<TranscriptSegment> savedTranscript(VideoContext context) {
-        return context.segments().stream()
-                .filter(segment -> !segment.transcript().isBlank())
-                .map(segment -> new TranscriptSegment(segment.startMs(), segment.endMs(), segment.transcript()))
-                .toList();
-    }
-
     private VideoContext finishContext(String videoPath,
                                        String userGoal,
                                        String traceId,
@@ -257,7 +250,7 @@ public class VideoContextService {
                 return previous.withGoal(userGoal);
             }
             if (incomplete.contains(Branch.ASR)) {
-                transcriptResult = BranchResult.success(savedTranscript(previous));
+                transcriptResult = BranchResult.success(previous.transcript().segments());
             }
         }
         if (transcriptResult.failed() && frameResult.failed()) {

@@ -1,8 +1,9 @@
 package com.folio.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.folio.entity.MediaFile;
+import com.folio.dto.TimedTranscript;
 import com.folio.dto.VideoContext;
+import com.folio.entity.MediaFile;
 import com.folio.mapper.MediaFileMapper;
 import com.folio.utils.MinioUtils;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -11,11 +12,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -218,6 +221,48 @@ public class MediaService {
             throw new SecurityException("无权访问该文件");
         }
         return mediaFile;
+    }
+
+    @Transactional
+    public boolean saveTranscript(Long mediaId, TimedTranscript transcript) {
+        if (transcript.incomplete() || transcript.segments().isEmpty()) {
+            // Lock the row so a degraded retry cannot overwrite a successful concurrent analysis
+            // and deletion cannot orphan a checkpoint.
+            MediaFile current = mediaFileMapper.selectOne(new QueryWrapper<MediaFile>()
+                    .select("id", "transcript_text").eq("id", mediaId).last("FOR UPDATE"));
+            if (current == null) return false;
+            if ((current.getTranscriptText() != null && !current.getTranscriptText().isBlank())
+                    || findTranscript(current).filter(t -> !t.segments().isEmpty()).isPresent()) {
+                throw new IllegalStateException("未取得完整语音，已保留原文字稿");
+            }
+        }
+        // Keep the plain text column available for a later complete analysis after partial ASR.
+        if (!transcript.incomplete()) {
+            // Never write the snapshot loaded before ASR, which could revert a newer report.
+            MediaFile update = new MediaFile();
+            update.setId(mediaId);
+            update.setTranscriptText(transcript.text());
+            if (mediaFileMapper.updateById(update) == 0) return false;
+        }
+        checkpointService.saveTranscript(mediaId, transcript);
+        return true;
+    }
+
+    public Optional<TimedTranscript> findTranscript(MediaFile media) {
+        String text = media.getTranscriptText();
+        TimedTranscript saved = checkpointService.loadTranscript(media.getId());
+        if (saved != null && !saved.incomplete() && saved.text().equals(text)) return Optional.of(saved);
+
+        // Reused reports and partially successful analyses can have a context but no plain text.
+        VideoContext context = checkpointService.loadContext(media.getId());
+        if ((text == null || text.isBlank()) && saved != null && saved.incomplete()
+                && (context == null || context.incompleteBranches().contains(VideoContext.Branch.ASR))) {
+            return Optional.of(saved);
+        }
+        // A legacy or newer standalone transcript may differ from the analysis. Never splice
+        // timecodes from a different text into the current transcript.
+        return Optional.ofNullable(context).map(VideoContext::transcript)
+                .filter(t -> text == null || text.isBlank() || t.text().equals(text));
     }
 
     private String userListKey(Long userId) {

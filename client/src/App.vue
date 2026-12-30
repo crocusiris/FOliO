@@ -24,22 +24,38 @@
           <svg viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6zM8.5 12l2.5 2.5 4.5-5"/></svg>
           证据支持率 {{ support }}%
         </button>
-        <button v-if="workspaceOpen && canExport" type="button" class="btn btn-primary export" :aria-label="exportLabel" :title="exportLabel" @click="downloadResult">
+        <button v-if="workspaceOpen && sidebar.type === 'ai'" type="button" class="transcript-link"
+          :disabled="sidebar.followUpLoading || sidebar.rerunLoading" @click="transcribe">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="2.5" width="16" height="19" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></svg>
+          文字稿
+        </button>
+        <details v-if="workspaceOpen && canExport && segments.length" ref="exportMenu" class="menu"
+          @keydown.esc="closeMenu(exportMenu, true)" @focusout="onMenuBlur">
+          <summary class="btn btn-primary export" aria-label="导出文字稿" title="导出文字稿">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+            <span>导出文字稿</span>
+            <svg class="export-arrow" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="options" @click="closeMenu(exportMenu, true)">
+            <button type="button" @click="downloadResult()">TXT 文本</button>
+            <button type="button" @click="downloadResult('srt')">SRT 字幕</button>
+            <button type="button" @click="downloadResult('vtt')">WebVTT 字幕</button>
+          </div>
+        </details>
+        <button v-else-if="workspaceOpen && canExport" type="button" class="btn btn-primary export" :aria-label="exportLabel" :title="exportLabel" @click="downloadResult()">
           <svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
           <span>{{ exportLabel }}</span>
         </button>
         <button v-if="!currentUser" class="btn btn-primary" type="button" @click="openAuth()">登录</button>
-        <details v-else ref="menu" class="menu" @keydown.esc="closeMenu(true)" @focusout="onMenuBlur">
+        <details v-else ref="menu" class="menu" @keydown.esc="closeMenu(menu, true)" @focusout="onMenuBlur">
           <summary aria-label="更多操作" title="更多操作">
             <span class="avatar">{{ currentUser.nickname?.slice(0, 1) || '我' }}</span>
             <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
-          <div class="options" @click="closeMenu()">
+          <div class="options" @click="closeMenu(menu)">
             <p>{{ currentUser.nickname }}{{ DEMO_MODE ? ' · 演示模式' : '' }}</p>
             <template v-if="workspaceOpen">
-              <button v-if="sidebar.type === 'ai'" type="button"
-                :disabled="sidebar.followUpLoading || sidebar.rerunLoading" @click="transcribe">文字稿</button>
-              <button v-else type="button" @click="returnToAnalysis">返回分析</button>
+              <button v-if="sidebar.type === 'text'" type="button" @click="returnToAnalysis">返回分析</button>
               <button v-if="!DEMO_MODE" type="button" @click="downloadAudio(activeItem)">下载音频</button>
               <button v-if="canExport" type="button" @click="copyResult">复制全文</button>
               <button type="button" @click="goHome">返回视频库</button>
@@ -67,16 +83,18 @@
         ref="playerRef"
         v-model:time="time" v-model:duration="duration"
         :item="activeItem" :state="sidebar" :demo="DEMO_MODE" :clips="clips"
+        :segments="segments" :caption="segments[activeSpeech]?.text"
         @notify="showMsg" @error="ws.handlePlaybackError()" @retry="ws.retryPlayback()"
       />
       <AgentThread
         ref="threadRef" :ws="ws" :item="activeItem"
         :clips="clips" :active-seconds="currentClip(clips, time)"
+        :segments="segments" :active-speech="activeSpeech"
         @copy="copyResult" @back="returnToAnalysis" @seek="handleSeek"
       />
       <PlaybackTimeline
-        :time="time" :duration="duration" :clips="clips"
-        :wave="sidebar.timeline?.waveform"
+        :time="time" :duration="duration" :clips="clips" :segments="segments"
+        :wave="playbackReport?.timeline?.waveform"
         :chapters="DEMO_MODE ? demoLesson(sidebar.mediaId).chapters : undefined"
         @seek="handleSeek"
       />
@@ -111,6 +129,8 @@ import { useMediaUpload } from './useMediaUpload'
 import TimelinePlayer from './components/TimelinePlayer.vue'
 import PlaybackTimeline from './components/PlaybackTimeline.vue'
 import { currentClip, timelineClips } from './timeline.js'
+import { formatSubtitles, normalizeSegments } from './subtitles.js'
+import { speechLookup } from './transcript.js'
 import AgentThread from './components/AgentThread.vue'
 import AuthDialog from './components/AuthDialog.vue'
 import BrandMark from './components/BrandMark.vue'
@@ -133,6 +153,7 @@ const currentUser = ref(null)
 const showAuth = ref(false)
 const authHint = ref('')
 const menu = ref(null)
+const exportMenu = ref(null)
 const playerRef = ref(null)
 const time = ref(0)
 const duration = ref(0)
@@ -215,32 +236,38 @@ const workspace = useAnalysisWorkspace({
   onAnswerAppended: () => threadRef.value?.scrollToLatest()
 })
 const ws = reactive(workspace)
-const { sidebar } = workspace
+const { sidebar, playbackReport } = workspace
 
 const workspaceOpen = computed(() => sidebar.value.visible)
 const activeItem = computed(() => list.value.find(item => item.id === sidebar.value.mediaId) || openedItem.value)
 const title = computed(() => activeItem.value?.filename?.replace(/\.[a-z0-9]{2,5}$/i, '') || '视频')
 const reportReady = computed(() => sidebar.value.type === 'ai' && sidebar.value.mode === 'result' && !sidebar.value.loading)
 const clips = computed(() => timelineClips(
-  sidebar.value.timeline?.evidence, reportReady.value ? sidebar.value.content : ''
+  playbackReport.value?.timeline?.evidence, playbackReport.value?.content
 ))
-const canExport = computed(() => (reportReady.value || sidebar.value.type === 'text') && Boolean(sidebar.value.content))
+const readingText = computed(() => sidebar.value.type === 'text' && !sidebar.value.loading)
+const segments = computed(() => readingText.value ? normalizeSegments(sidebar.value.transcript.segments, duration.value) : [])
+const findSpeech = computed(() => speechLookup(segments.value))
+const activeSpeech = computed(() => findSpeech.value(time.value))
+const canExport = computed(() => (reportReady.value || readingText.value) && Boolean(sidebar.value.content))
 const exportLabel = computed(() => sidebar.value.type === 'text' ? '导出文本' : '导出笔记')
 const support = computed(() => {
   const ratio = sidebar.value.evaluation?.evidenceSupportRate
   return reportReady.value && Number.isFinite(ratio) ? Math.round(ratio * 100) : null
 })
 
-const closeMenu = (focus = false) => {
-  if (!menu.value) return
-  menu.value.open = false
-  if (focus) menu.value.querySelector('summary').focus()
+const closeMenu = (element, focus = false) => {
+  if (!element) return
+  element.open = false
+  if (focus) element.querySelector('summary').focus()
 }
 const onMenuBlur = event => {
-  if (event.relatedTarget && !menu.value?.contains(event.relatedTarget)) closeMenu()
+  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) closeMenu(event.currentTarget)
 }
 const onOutsideClick = event => {
-  if (menu.value?.open && !menu.value.contains(event.target)) closeMenu()
+  for (const element of [menu.value, exportMenu.value]) {
+    if (element?.open && !element.contains(event.target)) closeMenu(element)
+  }
 }
 
 const syncUrl = mediaId => {
@@ -260,10 +287,7 @@ const openWorkspace = item => {
 
 const handleSeek = (seconds, autoplay = true) => playerRef.value?.seek(seconds, autoplay)
 
-const transcribe = () => {
-  workspace.closeSidebar()
-  ws.transcribe(activeItem.value.id)
-}
+const transcribe = () => workspace.transcribe(activeItem.value.id)
 
 const returnToAnalysis = () => workspace.returnToAnalysis(activeItem.value)
 
@@ -354,17 +378,16 @@ const saveBlob = (blob, filename) => {
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-const downloadResult = () => {
-  const content = sidebar.value.content
+const downloadResult = (format = sidebar.value.type === 'ai' ? 'md' : 'txt') => {
+  const content = format === 'srt' || format === 'vtt'
+    ? formatSubtitles(segments.value, format) : sidebar.value.content
   if (!content) {
     showMsg('还没有可导出的内容', true)
     return
   }
-  const isMarkdown = sidebar.value.type === 'ai'
-  const filename = `${resultFileBaseName()}.${isMarkdown ? 'md' : 'txt'}`
-  saveBlob(new Blob([content], {
-    type: isMarkdown ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8'
-  }), filename)
+  const types = { md: 'text/markdown', txt: 'text/plain', srt: 'application/x-subrip', vtt: 'text/vtt' }
+  const filename = `${resultFileBaseName()}.${format}`
+  saveBlob(new Blob([content], { type: types[format] + ';charset=utf-8' }), filename)
   showMsg(`已导出 ${filename}`)
 }
 
@@ -540,7 +563,7 @@ onUnmounted(() => {
 
 <style scoped>
 .editing { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.bar, .brand, .library-link, .actions, .demo-link, .support, summary { display: flex; align-items: center; }
+.bar, .brand, .library-link, .actions, .demo-link, .transcript-link, .support, summary { display: flex; align-items: center; }
 .bar {
   height: 56px;
   position: relative;
@@ -563,13 +586,16 @@ onUnmounted(() => {
 }
 .brand { gap: 6px; font: 700 24px/1.25 'Trebuchet MS', var(--font-sans); letter-spacing: -1px; color: var(--ink); }
 .divider { height: 21px; width: 1px; background: var(--line-strong); }
-.library-link, .demo-link, .support { gap: 6px; white-space: nowrap; height: 38px; }
+.library-link, .demo-link, .transcript-link, .support { gap: 6px; white-space: nowrap; height: 38px; }
 .library-link:disabled { opacity: 1; color: var(--brand); cursor: default; }
 .back-icon { display: none; }
 .bar h1 { font-size: 15px; color: var(--ink); font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
 .actions { margin-left: auto; flex: none; gap: 18px; }
 .support, .demo-link { color: var(--ink-3); font-size: 13px; text-decoration: none; }
-.support svg, .library-link:hover, .support:hover, .demo-link:hover { color: var(--brand); }
+.transcript-link { color: var(--ink-2); font-size: 14px; }
+.bar .export-arrow { width: 14px; }
+summary.export { height: 36px; }
+.support svg, .library-link:hover, .support:hover, .demo-link:hover, .transcript-link:hover { color: var(--brand); }
 .status { color: var(--ink-3); font-size: 13px; }
 .menu { position: relative; }
 summary { cursor: pointer; list-style: none; gap: 4px; height: 40px; }
@@ -630,7 +656,7 @@ summary::-webkit-details-marker { display: none; }
 @media (max-width: 780px) {
   .bar { padding: 0 14px; height: 52px; }
   .editing .brand, .editing .divider, .editing .library-link span, .editing .library-icon, .editing .chevron,
-  .editing .export span, summary svg { display: none; }
+  .editing .export span, summary:not(.export) svg, .export-arrow { display: none; }
   .editing .back-icon { display: block; }
   .editing .library-link { width: 27px; flex: none; }
   .export { padding: 0; min-width: 36px; }
@@ -642,6 +668,7 @@ summary::-webkit-details-marker { display: none; }
   }
 }
 @media (max-width: 530px) {
+  .bar .transcript-link svg { display: none; }
   .library-link:disabled, .divider, .status { display: none; }
   .brand { font-size: 22px; }
   .actions, .bar { gap: 9px; }

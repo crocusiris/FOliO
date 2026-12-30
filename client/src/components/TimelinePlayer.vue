@@ -42,17 +42,26 @@
         aria-hidden="true"
         @click="togglePlayback"
       ></button>
+      <button v-if="available && segments.length" type="button" class="captions-toggle"
+        :aria-pressed="showCaptions" aria-label="显示字幕" :title="showCaptions ? '隐藏字幕' : '显示字幕'"
+        @click="showCaptions = !showCaptions">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9H6v6h4m8-6h-4v6h4"/></svg>
+        字幕
+      </button>
+      <div v-if="available && showCaptions && caption" class="caption" aria-hidden="true">
+        <span>{{ caption }}</span>
+      </div>
     </div>
     <div class="controls">
       <div class="time num"><strong>{{ clock(time) }}</strong> / {{ duration ? clock(duration) : '--:--' }}</div>
       <div class="transport">
-        <button :disabled="!available || !previous" type="button" title="上一处引用" aria-label="上一处引用" @click="seek(previous.seconds)">
+        <button :disabled="!available || !previous" type="button" :title="previousLabel" :aria-label="previousLabel" @click="seek(previous.seconds)">
           <svg viewBox="0 0 24 24"><path d="m19 5-11 7 11 7zM5 5v14"/></svg>
         </button>
         <button class="play" :disabled="!available" type="button" :title="playing ? '暂停' : '播放'" :aria-label="playing ? '暂停' : '播放'" @click="togglePlayback">
           <svg viewBox="0 0 24 24"><path :d="playing ? 'M5 4h5v16H5zm9 0h5v16h-5z' : 'M6 3l15 9-15 9z'" fill="currentColor" stroke="none"/></svg>
         </button>
-        <button :disabled="!available || !next" type="button" title="下一处引用" aria-label="下一处引用" @click="seek(next.seconds)">
+        <button :disabled="!available || !next" type="button" :title="nextLabel" :aria-label="nextLabel" @click="seek(next.seconds)">
           <svg viewBox="0 0 24 24"><path d="m5 5 11 7-11 7zM19 5v14"/></svg>
         </button>
       </div>
@@ -89,6 +98,8 @@ const props = defineProps({
   item: { type: Object, required: true },
   state: { type: Object, required: true },
   demo: Boolean,
+  segments: { type: Array, default: () => [] },
+  caption: { type: String, default: '' },
   clips: { type: Array, required: true }
 })
 const time = defineModel('time', { type: Number, required: true })
@@ -97,11 +108,16 @@ const emit = defineEmits(['retry', 'error', 'notify'])
 const player = ref(null)
 const video = ref(null)
 const playing = ref(false)
+const showCaptions = ref(true)
 const rate = ref(1)
 const muted = ref(false)
 const volume = ref(1)
 const available = computed(() => props.demo || Boolean(props.state.playbackUrl))
-const playableClips = computed(() => props.clips.filter(clip => clip.seconds < duration.value))
+const previousLabel = computed(() => props.segments.length ? '上一段语音' : '上一处引用')
+const nextLabel = computed(() => props.segments.length ? '下一段语音' : '下一处引用')
+const playableClips = computed(() => props.segments.length
+  ? props.segments.map(({ startMs }) => ({ seconds: startMs / 1000 }))
+  : props.clips.filter(clip => clip.seconds < duration.value))
 const previous = computed(() => {
   const current = playableClips.value.findLast(clip => clip.seconds <= time.value)
   if (!current || time.value - current.seconds >= 1) return current
@@ -237,6 +253,36 @@ defineExpose({ seek, pause })
 .screen img.steps { transform: scale(1.6); transform-origin: 10% 88%; }
 .screen-toggle { position: absolute; inset: 0; width: 100%; height: 100%; }
 .badge { position: absolute; left: 16px; top: 16px; background: #101214dc; color: white; font-size: 12px; padding: 4px 9px; border-radius: 4px; }
+.captions-toggle {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  background: #101214dc;
+  border-radius: 5px;
+  font-size: 13px;
+}
+.captions-toggle svg { width: 20px; height: 20px; stroke: currentColor; stroke-width: 1.8; fill: none; }
+.captions-toggle[aria-pressed="true"] { color: var(--brand); }
+.caption {
+  position: absolute;
+  bottom: 6%;
+  max-width: 91%;
+  pointer-events: none;
+  color: white;
+  font-size: clamp(15px, 1.45vw, 26px);
+  text-align: center;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  background: #090a0bda;
+  border-radius: 5px;
+  padding: 4px 10px;
+}
+.caption span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.player:fullscreen .caption { font-size: clamp(16px, 2vw, 34px); }
 .error, .slide { text-align: center; max-width: 460px; padding: 14px; color: var(--ink-3); }
 .error .btn, .slide svg { margin-top: 14px; }
 .slide svg { height: min(14dvh, 145px); }
@@ -270,6 +316,7 @@ select { appearance: none; background: var(--surface); border: none; cursor: poi
   .time { text-align: center; }
   .controls button { min-width: 32px; height: 40px; }
   .badge { left: 12px; top: 10px; }
+  .captions-toggle { top: 7px; right: 8px; }
 }
 @media(max-width: 425px) {
   .controls { padding: 0 4px; gap: 1px; }

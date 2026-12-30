@@ -2,6 +2,7 @@ package com.folio.service;
 
 import com.folio.dto.TaskStatus;
 import com.folio.dto.TaskStage;
+import com.folio.dto.TimedTranscript;
 import com.folio.entity.MediaFile;
 import com.folio.mapper.MediaFileMapper;
 import org.slf4j.Logger;
@@ -11,6 +12,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.Optional;
 
 @Service
 public class TranscriptionTaskService {
@@ -53,18 +55,13 @@ public class TranscriptionTaskService {
             setState(mediaId, TaskStatus.State.PROCESSING, ACTIVE_TTL);
             taskEventService.publishTranscription(mediaId,
                     TaskStatus.of(TaskStatus.State.PROCESSING, "正在识别视频语音"), TaskStage.ASR);
-            String transcript = videoTranscriptionService.transcribe(
+            TimedTranscript transcript = videoTranscriptionService.transcribe(
                     mediaService.internalReadableSource(mediaFile.getFilePath()));
-            MediaFile update = new MediaFile();
-            update.setId(mediaId);
-            update.setTranscriptText(transcript);
-            // Analysis can finish while ASR is running. Update only the transcript so an older
-            // MediaFile snapshot cannot overwrite the newly saved AI result or other fields.
-            if (mediaFileMapper.updateById(update) == 0) return;
+            if (!mediaService.saveTranscript(mediaId, transcript)) return;
             mediaService.invalidateUserList(mediaFile.getUserId());
             setState(mediaId, TaskStatus.State.COMPLETED, Duration.ofDays(7));
             taskEventService.publishTranscription(mediaId,
-                    TaskStatus.completed(transcript), TaskStage.COMPLETED);
+                    TaskStatus.completed(transcript.text()), TaskStage.COMPLETED);
             log.info("transcription_completed mediaId={}", mediaId);
         } catch (Exception e) {
             setState(mediaId, TaskStatus.State.FAILED, Duration.ofHours(1));
@@ -84,44 +81,60 @@ public class TranscriptionTaskService {
     }
 
     public TaskStatus status(MediaFile mediaFile) {
-        boolean hasTranscript = mediaFile.getTranscriptText() != null && !mediaFile.getTranscriptText().isBlank();
-        String stateValue;
+        return status(mediaFile, false);
+    }
+
+    public TaskStatus eventStatus(MediaFile mediaFile) {
+        return status(mediaFile, true);
+    }
+
+    private TaskStatus status(MediaFile mediaFile, boolean watchingTask) {
+        TaskStatus runtime;
         try {
-            stateValue = redisTemplate.opsForValue().get(stateKey(mediaFile.getId()));
-            if ((TaskStatus.State.QUEUED.name().equals(stateValue)
-                    || TaskStatus.State.PROCESSING.name().equals(stateValue))
-                    && Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())))) {
-                TaskStatus.State state = TaskStatus.State.valueOf(stateValue);
-                return TaskStatus.of(state, state == TaskStatus.State.QUEUED ? "文字提取任务已排队" : "正在提取文字");
-            }
+            runtime = runtimeStatus(mediaFile);
         } catch (RuntimeException e) {
-            // Runtime state is advisory when a durable transcript is already available.
-            if (!hasTranscript) throw e;
+            TaskStatus saved = savedStatus(mediaFile).orElseThrow(() -> e);
             log.warn("transcription_state_read_failed_using_saved_text mediaId={}", mediaFile.getId(), e);
-            return TaskStatus.completed(mediaFile.getTranscriptText());
+            return saved;
         }
-        if (hasTranscript) {
-            return TaskStatus.completed(mediaFile.getTranscriptText());
+        // A retry can fail before the SSE connection opens. Report that failure to the watcher
+        // while still allowing the reader to reopen the previously saved text.
+        if (runtime.state() == TaskStatus.State.QUEUED || runtime.state() == TaskStatus.State.PROCESSING
+                || (watchingTask && runtime.state() == TaskStatus.State.FAILED)) {
+            return runtime;
         }
+        return savedStatus(mediaFile).orElse(runtime);
+    }
+
+    private Optional<TaskStatus> savedStatus(MediaFile mediaFile) {
+        if (mediaFile.getTranscriptText() != null && !mediaFile.getTranscriptText().isBlank()) {
+            return Optional.of(TaskStatus.completed(mediaFile.getTranscriptText()));
+        }
+        return mediaService.findTranscript(mediaFile)
+                .filter(t -> !t.incomplete() || !t.segments().isEmpty())
+                .map(t -> TaskStatus.completed(t.text()));
+    }
+
+    private TaskStatus runtimeStatus(MediaFile mediaFile) {
+        String stateValue = redisTemplate.opsForValue().get(stateKey(mediaFile.getId()));
         if (stateValue == null) {
-            boolean active = Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())));
-            return active
+            return Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())))
                     ? TaskStatus.of(TaskStatus.State.PROCESSING, "正在提取文字")
                     : TaskStatus.of(TaskStatus.State.NOT_STARTED, "尚未提交文字提取任务");
         }
+        TaskStatus.State state;
         try {
-            return statusFor(TaskStatus.State.valueOf(stateValue), mediaFile);
+            state = TaskStatus.State.valueOf(stateValue);
         } catch (IllegalArgumentException e) {
             log.warn("invalid_transcription_state mediaId={} state={}", mediaFile.getId(), stateValue);
             return TaskStatus.of(TaskStatus.State.NOT_STARTED, "任务状态不可用");
         }
-    }
-
-    private TaskStatus statusFor(TaskStatus.State state, MediaFile mediaFile) {
         return switch (state) {
             case COMPLETED -> TaskStatus.completed(mediaFile.getTranscriptText());
             case FAILED -> TaskStatus.of(state, "文字提取失败，请稍后重试");
-            case QUEUED, PROCESSING -> TaskStatus.of(TaskStatus.State.FAILED, "文字提取任务已中断，请重新提交");
+            case QUEUED, PROCESSING -> Boolean.TRUE.equals(redisTemplate.hasKey(activeKey(mediaFile.getId())))
+                    ? TaskStatus.of(state, state == TaskStatus.State.QUEUED ? "文字提取任务已排队" : "正在提取文字")
+                    : TaskStatus.of(TaskStatus.State.FAILED, "文字提取任务已中断，请重新提交");
             case NOT_STARTED -> TaskStatus.of(state, "尚未提交文字提取任务");
         };
     }

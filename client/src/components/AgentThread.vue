@@ -2,7 +2,7 @@
   <section
     class="inspector"
     :aria-label="item?.filename ? `${item.filename} · 分析面板` : '分析面板'"
-    @keydown.esc="tool && closeTool()"
+    @keydown.esc="isAi && tool && closeTool()"
   >
     <header class="panel-head">
       <template v-if="s.type === 'text'">
@@ -10,7 +10,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
         </button>
         <h2>文字稿</h2>
-        <button v-if="s.content" class="btn btn-quiet push" type="button" @click="emit('copy')">复制全文</button>
+        <button v-if="s.content && !s.loading" class="btn btn-quiet push" type="button" @click="emit('copy')">复制全文</button>
       </template>
       <template v-else-if="s.loading || composing">
         <h2>{{ s.loading ? '分析进度' : '分析设置' }}</h2>
@@ -59,7 +59,13 @@
       <button class="btn btn-ghost" type="button" :disabled="busy" @click="ws.submitAgent()">补充解析</button>
     </div>
 
-    <div
+    <TranscriptReader
+      v-if="!isAi && !s.loading" :content="s.content" :track="s.transcript" :error="s.error"
+      :segments="segments" :active="activeSpeech"
+      @seek="emit('seek', $event)" @reload="ws.loadTranscript()"
+      @retry="ws.transcribe(s.mediaId)" @rerun="ws.transcribe(s.mediaId, true)"
+    />
+    <div v-else
       id="analysis-view"
       ref="scrollArea"
       class="scroll-area"
@@ -82,14 +88,6 @@
         </div>
         <AgentPanel v-if="isAi" :ws="ws" view="progress" />
       </template>
-      <template v-else-if="!isAi">
-        <template v-if="s.content">
-          <p class="muted">全文共 {{ s.content.length.toLocaleString('zh-CN') }} 字</p>
-          <pre class="transcript">{{ s.content }}</pre>
-        </template>
-        <p v-else-if="!s.error" class="muted">这个视频暂时没有可展示的文字稿。</p>
-      </template>
-
       <form v-else-if="composing" id="analysis-form" class="compose" @submit.prevent="ws.submitAgent()">
         <div class="form-row">
           <label for="agent-goal">分析目标</label>
@@ -225,12 +223,15 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { clock } from '../timeline.js'
 import { renderMarkdown } from '../markdown.js'
 import AgentPanel from './AgentPanel.vue'
+import TranscriptReader from './TranscriptReader.vue'
 import BrandMark from './BrandMark.vue'
 
 const props = defineProps({
   ws: { type: Object, required: true },
   item: { type: Object, default: null },
   clips: { type: Array, default: () => [] },
+  segments: { type: Array, default: () => [] },
+  activeSpeech: { type: Number, default: -1 },
   activeSeconds: { type: Number, default: null }
 })
 const emit = defineEmits(['copy', 'back', 'seek'])
@@ -283,7 +284,8 @@ const followUps = computed(() => s.value.turns.map(({ question, answer }, index)
   question, html: renderMarkdown(answer), meta: s.value.followUpMeta[index]
 })))
 
-watch([s, () => s.value.mediaId, () => s.value.type, () => s.value.mode, () => s.value.loading], () => {
+watch([s, () => s.value.mediaId, () => s.value.type, () => s.value.mode, () => s.value.loading], ([panel], [previous, , type]) => {
+  if (panel === previous && (panel.type === 'text' || type === 'text')) return
   selectedTab.value = ''
   selectedClip.value = -1
   tool.value = ''
@@ -530,7 +532,6 @@ defineExpose({ scrollToLatest, openDetails })
 .muted { color: var(--ink-3); font-size: 13px; line-height: 1.65; }
 .warning, .error { margin-bottom: 12px; color: var(--warn); font-size: 13px; }
 .error { color: var(--danger); }
-.transcript { white-space: pre-wrap; margin: 12px 0 0; font: 15px/1.8 var(--font-sans); color: var(--ink-2); }
 .compose { display: grid; gap: 10px; }
 .form-row, .mode-title { font-weight: 600; }
 .form-row { justify-content: space-between; }

@@ -4,6 +4,7 @@ import com.folio.dto.AgentState;
 import com.folio.dto.AgentFeedback;
 import com.folio.dto.AnalysisMode;
 import com.folio.dto.TaskStage;
+import com.folio.dto.TimedTranscript;
 import com.folio.dto.VideoChunk;
 import com.folio.dto.VideoContext;
 import com.folio.repository.AgentCheckpointRepository;
@@ -51,6 +52,16 @@ public class AgentCheckpointService {
     public VideoContext loadContext(Long mediaId) {
         return checkpointRepository.read(mediaId, mediaCheckpoint("context"), checkpointKey(mediaId),
                 "context", VideoContext.class);
+    }
+
+    public TimedTranscript loadTranscript(Long mediaId) {
+        return checkpointRepository.read(mediaId, mediaCheckpoint("transcript"), transcriptKey(mediaId),
+                "transcript", TimedTranscript.class);
+    }
+
+    public void saveTranscript(Long mediaId, TimedTranscript transcript) {
+        checkpointRepository.writeStandalone(mediaId, mediaCheckpoint("transcript"), transcriptKey(mediaId),
+                "transcript", TaskStage.TRANSCRIPTION, transcript);
     }
 
     public AgentState loadResult(Long mediaId, String goal) {
@@ -287,6 +298,7 @@ public class AgentCheckpointService {
             Set<String> goalKeys = redisTemplate.opsForSet().members(goalIndexKey(mediaId));
             List<String> keys = new ArrayList<>();
             keys.add(checkpointKey(mediaId));
+            keys.add(transcriptKey(mediaId));
             keys.add(feedbackKey(mediaId));
             keys.add(goalIndexKey(mediaId));
             if (goalKeys != null) keys.addAll(goalKeys);
@@ -307,6 +319,10 @@ public class AgentCheckpointService {
 
     private String checkpointKey(Long mediaId) {
         return "agent:checkpoint:" + mediaId;
+    }
+
+    private String transcriptKey(Long mediaId) {
+        return checkpointKey(mediaId) + ":transcript";
     }
 
     private String goalKey(Long mediaId, String goal, AnalysisMode mode) {

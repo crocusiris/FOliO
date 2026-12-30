@@ -500,3 +500,165 @@ test('a delayed turns request cannot write to a different video', async () => {
   assert.equal(workspace.sidebar.value.content, '正文')
   assert.equal(workspace.sidebar.value.restoringTurns, false)
 })
+
+const transcript = [
+  { startMs: 1250, endMs: 2000, text: '第一段' },
+  { startMs: 3010, endMs: 4980, text: '下一段' }
+]
+const fullText = transcript.map(s => s.text).join('\n')
+
+test('opening a saved transcript reuses the report timeline, preserves drafts and never submits ASR', async () => {
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push([url, options.method || 'GET'])
+    if (url.startsWith('/analysis/analysis-status')) return json({ state: 'COMPLETED', result: '报告' })
+    if (url.startsWith('/analysis/timeline')) return json({ waveform: [7, 55], evidence: [{ timestampMs: 1250 }] })
+    if (url.startsWith('/analysis/transcription-status')) return json({ state: 'COMPLETED', result: fullText })
+    if (url === '/analysis/transcript?id=7') return json({ segments: transcript, incomplete: true })
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  const panel = workspace.sidebar.value
+  panel.followUp = '草稿'
+  await workspace.transcribe(item.id)
+  assert.equal(panel.content, fullText)
+  assert.deepEqual(panel.transcript.segments, transcript)
+  assert.equal(panel.transcript.incomplete, true)
+  assert.deepEqual(workspace.playbackReport.value.timeline.waveform, [7, 55])
+  await workspace.returnToAnalysis(item)
+  assert.equal(panel.content, '报告')
+  assert.equal(panel.followUp, '草稿')
+  assert.deepEqual(panel.transcript.segments, [])
+  assert.ok(requests.every(([, method]) => method === 'GET'))
+  assert.equal(workspace.starts.length, 0)
+})
+
+test('timestamps from another version or an unavailable endpoint never replace plain text', async () => {
+  const workspace = setup()
+  let response = new Response('', { status: 404 })
+  globalThis.fetch = async url => url.startsWith('/analysis/transcription-status')
+    ? json({ state: 'COMPLETED', result: fullText }) : response
+  await workspace.transcribe(item.id)
+  const panel = workspace.sidebar.value
+  assert.equal(panel.content, fullText)
+  assert.equal(panel.transcript.supported, false)
+  assert.equal(panel.transcript.error, '')
+  response = new Response('', { status: 503 })
+  await workspace.loadTranscript()
+  assert.match(panel.transcript.error, /加载失败/)
+  response = json({ segments: transcript.slice(1) })
+  await workspace.loadTranscript()
+  assert.match(panel.transcript.error, /文字稿已更新/)
+  assert.deepEqual(panel.transcript.segments, [])
+  response = json({ segments: transcript })
+  await workspace.loadTranscript()
+  assert.equal(panel.transcript.error, '')
+  assert.deepEqual(panel.transcript.segments, transcript)
+  assert.equal(panel.content, fullText)
+})
+
+test('late transcript timing cannot overwrite a reopened reader for the same media', async () => {
+  const first = deferred()
+  const sent = deferred()
+  let count = 0
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/transcription-status')) return json({ state: 'COMPLETED', result: fullText })
+    if (url === '/analysis/transcript?id=7') {
+      if (++count > 1) return json({ segments: transcript, incomplete: false })
+      sent.resolve()
+      return first.promise
+    }
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  const panel = workspace.sidebar.value
+  panel.goal = '手动编辑的分析目标'
+  const loading = workspace.transcribe(item.id)
+  await sent.promise
+  assert.equal(panel.content, fullText)
+  assert.equal(panel.transcript.loading, true)
+  await workspace.returnToAnalysis(item)
+  assert.equal(panel.mode, 'compose')
+  assert.equal(panel.goal, '手动编辑的分析目标')
+  await workspace.transcribe(item.id)
+  first.resolve(json({ segments: [], incomplete: true }))
+  await loading
+  assert.equal(panel.transcript.incomplete, false)
+  assert.deepEqual(panel.transcript.segments, transcript)
+})
+
+test('concurrent transcription attaches to SSE and loads timing separately on completion', async () => {
+  const timing = deferred()
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/transcription-status')) return json({ state: 'NOT_STARTED' })
+    if (url.startsWith('/analysis/transcribe?')) return new Response('', { status: 409 })
+    if (url === '/analysis/transcript?id=7') return timing.promise
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.transcribe(item.id)
+  const panel = workspace.sidebar.value
+  const [, type, , path, onEvent] = workspace.starts[0]
+  assert.equal(type, 'text')
+  assert.equal(path, '/analysis/transcription-events?id=7')
+  await onEvent({ state: 'COMPLETED', result: fullText })
+  assert.equal(panel.loading, false)
+  assert.equal(panel.content, fullText)
+  assert.equal(panel.transcript.loading, true)
+  timing.resolve(json({ segments: transcript }))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(panel.transcript.segments, transcript)
+})
+
+test('a failed explicit retranscription retains previous timed text and report', async () => {
+  let submitted = 0
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/analysis-status')) return json({ state: 'COMPLETED', result: '原报告' })
+    if (url.startsWith('/analysis/transcription-status')) return json({ state: 'COMPLETED', result: fullText })
+    if (url.startsWith('/analysis/transcribe?')) {
+      submitted++
+      return new Response(null, { status: 202 })
+    }
+    if (url === '/analysis/transcript?id=7') return json({ segments: transcript, incomplete: true })
+    return json(null)
+  }
+  const workspace = setup()
+  await workspace.openAgent(item)
+  const panel = workspace.sidebar.value
+  await workspace.transcribe(item.id)
+  assert.equal(submitted, 0)
+  await workspace.transcribe(item.id, true)
+  await workspace.transcribe(item.id, true)
+  assert.equal(submitted, 1)
+  await workspace.starts[0][4]({ state: 'FAILED', message: '转写失败' })
+  assert.equal(panel.error, '转写失败')
+  assert.equal(panel.content, fullText)
+  assert.deepEqual(panel.transcript.segments, transcript)
+  await workspace.returnToAnalysis(item)
+  assert.equal(panel.content, '原报告')
+  assert.equal(panel.error, '')
+})
+
+test('opening the reader before history arrives does not create a draft that hides the latest report', async () => {
+  const history = deferred()
+  const latest = [{ goal: '我的上次目标', mode: 'LEARNING' }]
+  let calls = 0
+  globalThis.fetch = async url => {
+    if (url.startsWith('/analysis/history')) return ++calls === 1 ? history.promise : json(latest)
+    if (url.startsWith('/analysis/transcription-status')) return json({ state: 'COMPLETED', result: '' })
+    if (url.startsWith('/analysis/analysis-status')) return json({ state: 'COMPLETED', result: '最新报告' })
+    return json(null)
+  }
+  const workspace = setup()
+  const initialLoad = workspace.openAgent(item)
+  await workspace.transcribe(item.id)
+  history.resolve(json(latest))
+  await initialLoad
+  assert.equal(workspace.sidebar.value.type, 'text')
+  assert.equal(localStorage.getItem('folio:goal:7'), null)
+  await workspace.returnToAnalysis(item)
+  assert.equal(workspace.sidebar.value.goal, latest[0].goal)
+  assert.equal(workspace.sidebar.value.content, '最新报告')
+})

@@ -42,6 +42,10 @@ const STAGE_LABELS = {
   CRITIC: '核验结论与证据'
 }
 
+function createTranscript() {
+  return { segments: [], incomplete: false, loading: false, error: '', supported: false }
+}
+
 function createReportState() {
   return {
     content: '',
@@ -50,6 +54,7 @@ function createReportState() {
     statusMessage: '',
     stage: '',
     timeline: null,
+    transcript: createTranscript(),
     streamOffline: false,
     streamRetry: 0,
     followUp: '',
@@ -82,6 +87,7 @@ function createSidebarState() {
     title: '',
     mediaId: null,
     reports: [],
+    restoringReport: false,
     goal: DEFAULT_GOAL,
     analysisMode: 'GENERAL',
     playbackUrl: '',
@@ -107,6 +113,12 @@ export function useAnalysisWorkspace({
   // while an earlier request is still in flight.
   let workspaceVersion = 0
   let savedAnalysis = null
+  // Switching to the transcript must not remove the report's waveform or navigation targets.
+  const playbackReport = computed(() => {
+    const panel = sidebar.value
+    if (panel.type === 'text') return panel.visible && savedAnalysis?.mode === 'result' ? savedAnalysis : null
+    return panel.mode === 'result' && !panel.loading ? panel : null
+  })
   let followUpController = null
   const abortFollowUp = () => {
     followUpController?.abort()
@@ -133,24 +145,18 @@ export function useAnalysisWorkspace({
     Object.assign(sidebar.value, createReportState())
   }
 
-  const openSidebar = (type, title) => {
-    workspaceVersion += 1
-    historyRequestVersion += 1
-    clearReport()
-    sidebar.value.visible = true
-    sidebar.value.type = type
-    sidebar.value.title = title
-    sidebar.value.loading = true
-  }
-
-  const closeSidebar = () => {
-    savedAnalysis = null
-    if (!demoMode && sidebar.value.type === 'ai' && sidebar.value.mediaId) {
+  const persistDraft = () => {
+    if (!demoMode && sidebar.value.type === 'ai' && sidebar.value.mediaId && !sidebar.value.restoringReport) {
       // goal 与 mode 一起持久化:二者共同决定任务身份,重开时必须成对恢复,
       // 否则会用错模式去查状态,导致"上次的非通用分析结果查不到"。
       saveGoalDraft(sidebar.value.mediaId, sidebar.value.goal)
       saveModeDraft(sidebar.value.mediaId, sidebar.value.analysisMode)
     }
+  }
+
+  const closeSidebar = () => {
+    savedAnalysis = null
+    persistDraft()
     evidenceRequestVersion += 1
     historyRequestVersion += 1
     abortFollowUp()
@@ -246,7 +252,8 @@ export function useAnalysisWorkspace({
       const watching = sidebar.value.visible && isCurrentTask()
       if (watching) {
         sidebar.value.stage = ''
-        sidebar.value.content = failed ? '' : result
+        if (!failed) sidebar.value.content = result
+        else if (type === 'ai') sidebar.value.content = ''
         sidebar.value.loading = false
         sidebar.value.statusMessage = ''
         sidebar.value.streamOffline = false
@@ -254,6 +261,11 @@ export function useAnalysisWorkspace({
         sidebar.value.error = failed ? result : ''
         if (failed && type === 'ai') sidebar.value.mode = 'compose'
         if (type === 'ai' && !failed) await refreshAgentMeta(id, goal, true, resolvedMode)
+        // Release the terminal SSE stream immediately, even if loading timestamps is slow.
+        if (type === 'text' && !failed) {
+          sidebar.value.transcript = createTranscript()
+          loadTranscript()
+        }
       }
       if (!isCurrentSession() || signal?.aborted) return
       // 用户可能已经关掉面板去看别的视频，带上文件名才知道是哪个任务结束了。
@@ -325,63 +337,101 @@ export function useAnalysisWorkspace({
     Object.assign(panel, savedAnalysis, { type: 'ai', visible: true })
     savedAnalysis = null
     panel.restoringTurns = false
-    if (!demoMode && !panel.timeline) return refreshAgentMeta(item.id, panel.goal, true, panel.analysisMode)
+    if (!demoMode && panel.mode === 'result' && !panel.timeline) {
+      return refreshAgentMeta(item.id, panel.goal, true, panel.analysisMode)
+    }
   }
 
-  const transcribe = async id => {
+  const loadTranscript = async () => {
     const panel = sidebar.value
-    if (panel.mediaId === id && panel.type === 'ai' && panel.mode === 'result' && !panel.loading && !panel.rerunLoading) {
-      savedAnalysis = { title: panel.title, mode: panel.mode }
-      for (const key of Object.keys(createReportState())) savedAnalysis[key] = panel[key]
-      savedAnalysis.feedbackLoading = false
+    if (demoMode || panel.type !== 'text' || !panel.content || panel.transcript.loading) return
+    const isCurrent = captureWorkspace()
+    const track = panel.transcript
+    track.loading = true
+    track.error = ''
+    try {
+      const response = await apiRequest(`/analysis/transcript?id=${panel.mediaId}`)
+      if (response.status === 404) return // Older servers only provide plain text.
+      if (!response.ok) throw new Error()
+      const data = await response.json()
+      if (!isCurrent() || !panel.visible || panel.transcript !== track) return
+      if (!Array.isArray(data?.segments)) throw new Error()
+      // Another task can update the transcript between the status and timing reads.
+      if (data.segments.length && data.segments.map(s => s.text).join('\n') !== panel.content) {
+        track.error = '文字稿已更新，请返回分析后重新打开。'
+        return
+      }
+      track.segments = data.segments
+      track.incomplete = data.incomplete === true
+      track.supported = true
+    } catch {
+      if (isCurrent() && panel.visible) track.error = '时间码加载失败，仍可阅读和导出文本。'
+    } finally {
+      if (isCurrent()) track.loading = false
     }
-    const item = findMediaItem(id)
-    if (demoMode) {
-      openSidebar('text', 'ASR 转写结果')
-      sidebar.value.content = item?.transcriptText || DEMO_ITEM.transcriptText
-      sidebar.value.loading = false
-      return
-    }
-    const panelTitle = item?.filename ? `全量文字提取 · ${item.filename}` : '全量文字提取'
-    if (taskStreams.has(id, 'text')) {
-      openSidebar('text', panelTitle)
-      sidebar.value.mediaId = id
-      sidebar.value.statusMessage = '文字提取正在后台继续，进度会自动同步'
-      return
-    }
+  }
 
-    openSidebar('text', panelTitle)
-    sidebar.value.mediaId = id
+  const transcribe = async (id, rerun = false) => {
+    const panel = sidebar.value
+    if (rerun) {
+      if (!isCurrentWorkspace(id, 'text') || panel.loading || panel.transcript.loading) return
+      panel.error = ''
+      panel.loading = true
+    } else {
+      if (panel.type === 'ai') {
+        if (panel.followUpLoading || panel.rerunLoading) return
+        persistDraft()
+        savedAnalysis = null
+        if (panel.mediaId === id && !panel.loading && !panel.restoringReport) {
+          savedAnalysis = { title: panel.title, mode: panel.mode }
+          for (const key of Object.keys(createReportState())) savedAnalysis[key] = panel[key]
+          savedAnalysis.feedbackLoading = false
+          savedAnalysis.evidenceLoading = false
+        }
+      }
+      workspaceVersion += 1
+      historyRequestVersion += 1
+      clearReport()
+      Object.assign(panel, { type: 'text', title: '文字稿', mediaId: id, loading: true, visible: true })
+    }
+    if (demoMode) {
+      panel.transcript.segments = demoLesson(id).transcript
+      panel.content = panel.transcript.segments.map(s => s.text).join('\n')
+      panel.loading = false
+      return
+    }
+    if (taskStreams.has(id, 'text')) {
+      panel.statusMessage = '文字提取正在后台继续，进度会自动同步'
+      return
+    }
     const isCurrent = captureWorkspace()
     const isCurrentSession = captureAuthSession()
-    sidebar.value.statusMessage = '提取任务已提交，正在识别语音'
+    panel.statusMessage = '正在读取文字稿'
     try {
-      const current = await apiRequest(`/analysis/transcription-status?id=${id}`)
-      if (!current.ok) throw new Error(await current.text())
-      const currentStatus = await current.json()
-      if (!isCurrentSession()) return
-      if (currentStatus.state === 'COMPLETED') {
-        if (isCurrent() && isCurrentWorkspace(id, 'text')) {
-          sidebar.value.content = currentStatus.result || ''
-          sidebar.value.statusMessage = ''
-          sidebar.value.loading = false
+      if (!rerun) {
+        const current = await apiRequest(`/analysis/transcription-status?id=${id}`)
+        if (!current.ok) throw new Error(await current.text())
+        const currentStatus = await current.json()
+        if (!isCurrent() || !panel.visible) return
+        if (currentStatus.state === 'COMPLETED') {
+          panel.content = currentStatus.result || ''
+          panel.statusMessage = ''
+          panel.loading = false
+          return loadTranscript()
         }
-        return
-      }
-      if (currentStatus.state === 'QUEUED' || currentStatus.state === 'PROCESSING') {
-        if (isCurrent() && isCurrentWorkspace(id, 'text') && currentStatus.message) {
-          sidebar.value.statusMessage = currentStatus.message
+        if (currentStatus.state === 'QUEUED' || currentStatus.state === 'PROCESSING') {
+          panel.statusMessage = currentStatus.message || '正在识别语音'
+          startTaskStream(id, 'text')
+          return
         }
-        startTaskStream(id, 'text')
-        return
       }
+      panel.statusMessage = '正在提交语音识别任务'
       const response = await apiRequest(`/analysis/transcribe?id=${id}`, { method: 'POST' })
-      if (!response.ok) throw new Error(await response.text())
+      if (!response.ok && response.status !== 409) throw new Error(await response.text())
       if (!isCurrentSession()) return
       startTaskStream(id, 'text')
     } catch (error) {
       if (isCurrent() && isCurrentWorkspace(id, 'text')) {
-        sidebar.value.content = ''
         sidebar.value.statusMessage = ''
         sidebar.value.error = error.message || '文字提取失败，请稍后重试'
         sidebar.value.loading = false
@@ -453,12 +503,13 @@ export function useAnalysisWorkspace({
     let analysisMode = demoMode ? 'LEARNING' : selectedReport?.mode || loadModeDraft(item.id)
     const prior = sidebar.value
     const switching = selectedReport && prior.mediaId === item.id
+    const returning = prior.visible && prior.type === 'text' && prior.mediaId === item.id
     const draftExists = !demoMode && readMigratedDraft(goalDraftKey(item.id), legacyGoalDraftKey(item.id), '')
     sidebar.value = {
       ...createSidebarState(),
       visible: true,
       title: `Video Agent · ${item.filename}`,
-      playbackUrl: switching ? prior.playbackUrl : '',
+      playbackUrl: switching || returning ? prior.playbackUrl : '',
       reports: switching ? prior.reports : [],
       mediaId: item.id,
       goal,
@@ -469,7 +520,9 @@ export function useAnalysisWorkspace({
       return
     }
 
-    if (!sidebar.value.playbackUrl) loadPlayback(item.id)
+    const panel = sidebar.value
+    panel.restoringReport = true
+    if (!panel.playbackUrl) loadPlayback(item.id)
     try {
       if (switching) {
         saveGoalDraft(item.id, goal)
@@ -499,6 +552,7 @@ export function useAnalysisWorkspace({
         || sidebar.value.analysisMode !== analysisMode) return
 
       if (status.state === 'COMPLETED') {
+        panel.restoringReport = false
         sidebar.value.mode = 'result'
         sidebar.value.content = status.result || ''
         sidebar.value.loading = false
@@ -519,6 +573,8 @@ export function useAnalysisWorkspace({
         && sidebar.value.analysisMode === analysisMode) {
         sidebar.value.error = error.message || '历史分析状态加载失败，可以重新提交'
       }
+    } finally {
+      panel.restoringReport = false
     }
   }
 
@@ -550,6 +606,7 @@ export function useAnalysisWorkspace({
   const submitAgent = async () => {
     const goal = sidebar.value.goal.trim()
     if (!goal || sidebar.value.loading) return
+    sidebar.value.restoringReport = false
     historyRequestVersion += 1
     workspaceVersion += 1
     clearReport()
@@ -876,11 +933,13 @@ export function useAnalysisWorkspace({
 
   return {
     sidebar,
+    playbackReport,
     goalPresets: GOAL_PRESETS,
     analysisModes: ANALYSIS_MODES,
     traceStages,
     renderedMarkdown,
     transcribe,
+    loadTranscript,
     returnToAnalysis,
     closeSidebar,
     openAgent,

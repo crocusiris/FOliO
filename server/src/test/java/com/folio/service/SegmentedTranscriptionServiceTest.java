@@ -60,6 +60,29 @@ class SegmentedTranscriptionServiceTest {
     }
 
     @Test
+    void standaloneTranscriptionKeepsOffsetsAndReportsGapsToTheReader() throws Exception {
+        AliyunAsrUtils asr = mock(AliyunAsrUtils.class);
+        FfmpegUtils ffmpeg = mock(FfmpegUtils.class);
+        doAnswer(call -> {
+            Path folder = call.<Path>getArgument(1).getParent();
+            Files.createFile(folder.resolve("audio_000.wav"));
+            Files.createFile(folder.resolve("audio_001.wav"));
+            return null;
+        }).when(ffmpeg).segmentAudioToWav(eq("source"), any(Path.class), eq(60));
+        when(asr.transcribeWithRetry(any(String.class)))
+                .thenThrow(new IllegalStateException("missing chunk"))
+                .thenReturn(List.of(new TimedText(4.125, 7.0, "后句"), new TimedText(0.1, 3.2, "前句")));
+
+        var result = new SegmentedTranscriptionService(asr, ffmpeg, mock(AgentTelemetry.class))
+                .transcribe("source");
+
+        assertThat(result.incomplete()).isTrue();
+        assertThat(result.text()).isEqualTo("前句\n后句");
+        assertThat(result.segments()).containsExactly(
+                new TranscriptSegment(60_100, 63_200, "前句"), new TranscriptSegment(64_125, 67_000, "后句"));
+    }
+
+    @Test
     void videoWithoutAudioDoesNotRequestSpeechRecovery() throws Exception {
         AliyunAsrUtils asr = mock(AliyunAsrUtils.class);
         Runnable partialFailure = mock(Runnable.class);

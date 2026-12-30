@@ -4,15 +4,13 @@ export const DEMO_ITEM = {
   status: 'COMPLETED',
   coverUrl: '/demo-architecture.webp',
   durationSeconds: 1104,
-  uploadTime: '2026-07-10T14:30:00',
-  transcriptText: '观察阳光照在弧形墙面上的角度。从侧面打光，墙体的厚度就显出来了。\n\n让阴影沿着墙角延伸，分开两个立面。\n\n再看台阶，沿着它的边缘，把视线引向远处的人物。'
+  uploadTime: '2026-07-10T14:30:00'
 }
 
 export const DEMO_LIBRARY = [
   DEMO_ITEM,
   { id: 1002, filename: '产品周会 · 第 2 周.mp4', status: 'PROCESSING', durationSeconds: 2768, uploadTime: '2026-07-09T16:15:00' },
-  { id: 1003, filename: '二叉树遍历.mp4', status: 'COMPLETED', durationSeconds: 1956, uploadTime: '2026-07-08T11:30:00',
-    transcriptText: '前序遍历先访问根节点，接着访问左子树和右子树。迭代时需要用栈保存待访问的节点。' }
+  { id: 1003, filename: '二叉树遍历.mp4', status: 'COMPLETED', durationSeconds: 1956, uploadTime: '2026-07-08T11:30:00' }
 ]
 
 export const DEMO_PLAN = {
@@ -31,6 +29,17 @@ export const DEMO_EVALUATION = {
 }
 
 const photo = {
+  transcript: [
+    { startMs: 4200, endMs: 8600, text: '今天我们用一面弧形墙，练习观察光线的方向。' },
+    { startMs: 58100, endMs: 63600, text: '先别急着按快门，沿着墙走几步，看看阴影怎么变化。' },
+    { startMs: 120500, endMs: 124800, text: '观察阳光照在弧形墙面上的角度。' },
+    { startMs: 125000, endMs: 128000, text: '从侧面打光，墙体的厚度就显出来了。' },
+    { startMs: 128000, endMs: 132250, text: '让阴影沿着墙角延伸，分开两个立面。' },
+    { startMs: 132650, endMs: 137200, text: '再往左移一点，让亮部和暗部都留在画面里。' },
+    { startMs: 520100, endMs: 521800, text: '再看画面左下方的台阶。' },
+    { startMs: 522000, endMs: 526900, text: '沿着台阶的边缘，把视线引向人物。' },
+    { startMs: 842000, endMs: 848100, text: '最后，选同一处墙角，在正午和日落前各拍一张。' }
+  ],
   evidence: [
     { timestampMs: 125000, source: 'ASR', claim: '侧光下的体积感', content: '从侧面打光，墙体的厚度就显出来了。' },
     { timestampMs: 128000, source: 'OCR', claim: '寻找明暗交界', content: '让阴影沿着墙角延伸，分开两个立面。' },
@@ -46,6 +55,13 @@ const photo = {
 }
 
 const tree = {
+  transcript: [
+    { startMs: 3000, endMs: 7600, text: '今天以一棵二叉树为例，比较递归和迭代两种实现。' },
+    { startMs: 125000, endMs: 128000, text: '前序遍历先访问根节点。' },
+    { startMs: 128000, endMs: 132500, text: '接着访问左子树和右子树。' },
+    { startMs: 517200, endMs: 521700, text: '迭代时需要用栈保存待访问的节点。' },
+    { startMs: 522000, endMs: 526000, text: '先把右子树入栈，再放入左子树。' }
+  ],
   evidence: [
     { timestampMs: 125000, source: 'ASR', claim: '前序遍历', content: '先访问根节点，再访问左子树和右子树。' },
     { timestampMs: 128000, source: 'OCR', claim: '访问顺序', content: '根节点 → 左子树 → 右子树' },
